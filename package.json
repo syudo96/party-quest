@@ -1,0 +1,16 @@
+{
+  "name": "party-quest",
+  "version": "0.6.0",
+  "private": true,
+  "description": "ブラウザで遊べるオンライン対応パーティーゲーム（Render Free + WebSocket）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

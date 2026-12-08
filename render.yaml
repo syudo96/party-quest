@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: party-quest
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /health
+    # PORT は Render が自動で設定する（server.js は process.env.PORT を使う）

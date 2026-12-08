@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Party Quest</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Three.js は CDN から読み込む（ゲーム画面の3D描画だけで使う。サーバーの依存には入れない） -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 背景（CSSだけで描くカラフルなボケ） -->
+  <div id="bg"></div>
+
+  <!-- WebGL 非対応など、続行できないときの表示 -->
+  <div id="fatal" class="fatal hidden">
+    <div class="fatal-card panel">
+      <h2 id="fatal-title">このブラウザはWebGL未対応です</h2>
+      <p id="fatal-msg">3D表示に対応したブラウザ（最新の Chrome / Edge / Safari / Firefox）で開いてください。</p>
+    </div>
+  </div>
+
+  <!-- サーバー起動待ちの案内（無料サーバーのスリープ対策） -->
+  <div id="wake-banner" class="hidden">
+    <span class="spinner"></span>
+    <span>サーバー起動中…最大1分ほどかかります<small>（無料サーバーのため、しばらく使われていないと起動に時間がかかります）</small></span>
+  </div>
+
+  <main>
+    <!-- ===== タイトル画面 ===== -->
+    <section id="screen-title" class="screen active">
+      <div class="title-card panel">
+        <div class="logo big">
+          <svg class="logo-icon" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M24 3l6 13 14 2-10 10 2 14-12-7-12 7 2-14L4 18l14-2z" fill="#3fd7f2" stroke="#1d7f93" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="24" cy="25" r="5" fill="#fff"/>
+          </svg>
+          <span class="logo-text" data-title>PARTY QUEST</span>
+        </div>
+        <canvas id="title-chars" width="440" height="140"></canvas>
+
+        <label class="field">
+          <span>なまえ</span>
+          <input id="name-input" type="text" maxlength="10" placeholder="10文字まで" autocomplete="off">
+        </label>
+
+        <button id="btn-create" class="btn btn-primary" disabled>ルームを作る</button>
+
+        <div class="join-row">
+          <input id="code-input" type="text" maxlength="4" placeholder="コード4文字" autocomplete="off" autocapitalize="characters">
+          <button id="btn-join" class="btn btn-secondary" disabled>参加</button>
+        </div>
+
+        <button id="btn-local" class="btn btn-ghost">ローカル対戦（1台で遊ぶ）</button>
+
+        <div id="conn-status" class="conn-status">接続中…</div>
+        <div id="view-status" class="conn-status"></div>
+      </div>
+    </section>
+
+    <!-- ===== ロビー画面 ===== -->
+    <section id="screen-lobby" class="screen">
+      <header class="topbar panel">
+        <div class="logo">
+          <svg class="logo-icon" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M24 3l6 13 14 2-10 10 2 14-12-7-12 7 2-14L4 18l14-2z" fill="#3fd7f2" stroke="#1d7f93" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="24" cy="25" r="5" fill="#fff"/>
+          </svg>
+          <span class="logo-text" data-title>PARTY QUEST</span>
+        </div>
+        <span class="pill" id="version-pill">Online</span>
+        <button id="btn-leave" class="btn btn-small btn-ghost">退出</button>
+      </header>
+
+      <div class="code-row">
+        <div class="panel code-box">
+          <div class="code-label">ルームコード</div>
+          <div class="code-line">
+            <div id="room-code">----</div>
+            <button id="btn-copy" class="btn btn-copy">コピー</button>
+          </div>
+        </div>
+        <div class="panel status-box">
+          <div class="status-title">🛡 チャットなし・シンプルロビー</div>
+          <div id="lobby-status" class="status-sub">● 参加者を待っています…</div>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <div class="panel players-panel">
+          <div class="panel-head">
+            <span id="players-count">プレイヤー (1/4)</span>
+            <span id="ready-count" class="ready-count"></span>
+          </div>
+          <div id="player-list"></div>
+        </div>
+
+        <div class="panel custom-panel">
+          <div class="panel-head center">キャラクターをカスタマイズ</div>
+          <div class="custom-avatar-wrap"><canvas id="custom-avatar"></canvas></div>
+          <input id="lobby-name" class="lobby-name" type="text" maxlength="10" autocomplete="off" aria-label="なまえ">
+          <div class="label">カラー</div>
+          <div id="color-list" class="color-list"></div>
+          <div class="label">帽子・アクセサリー</div>
+          <div id="hat-list" class="hat-list"></div>
+          <div class="note">変更は見た目だけに反映されます</div>
+        </div>
+      </div>
+
+      <div class="panel bottom-bar">
+        <div class="modes">
+          <button class="mode-btn" data-mode="board">
+            <b>🎲 ボードモード</b><small>サイコロとボードで勝負</small>
+          </button>
+          <button class="mode-btn" data-mode="mini">
+            <b>🎮 ミニゲームモード</b><small>ミニゲーム5種を連続で</small>
+          </button>
+        </div>
+        <label class="bot-toggle">
+          <input type="checkbox" id="bot-fill">
+          <span>空き席をBotで埋める</span>
+        </label>
+        <div class="start-wrap">
+          <button id="btn-start" class="btn-start" disabled>▶ ゲームスタート</button>
+          <small id="start-hint"></small>
+        </div>
+      </div>
+      <p class="tip">ヒント：ルームコードを友達に伝えて参加してもらおう。チャットはありません。</p>
+    </section>
+
+    <!-- ===== ローカル対戦の設定画面 ===== -->
+    <section id="screen-local" class="screen">
+      <div class="title-card panel local-card">
+        <div class="panel-head center">ローカル対戦（1台で遊ぶ）</div>
+        <div class="label">人間の人数</div>
+        <div class="chip-row" data-opt="humans">
+          <button class="hat-chip" data-val="1">1人（＋Bot）</button>
+          <button class="hat-chip" data-val="2">2人で対戦</button>
+        </div>
+        <div class="label">合計人数（足りない分はBot）</div>
+        <div class="chip-row" data-opt="total">
+          <button class="hat-chip" data-val="2">2人</button>
+          <button class="hat-chip" data-val="3">3人</button>
+          <button class="hat-chip" data-val="4">4人</button>
+        </div>
+        <div class="label">モード</div>
+        <div class="chip-row" data-opt="mode">
+          <button class="hat-chip" data-val="board">🎲 ボードモード</button>
+          <button class="hat-chip" data-val="mini">🎮 ミニゲームモード</button>
+        </div>
+        <div class="key-help">
+          P1：WASD で選択・<b>F</b> で決定　／　P2：矢印キーで選択・<b>K</b> で決定<br>
+          マウスやタップでも操作できます
+        </div>
+        <button id="btn-local-start" class="btn btn-primary">スタート</button>
+        <button id="btn-local-back" class="btn btn-ghost">もどる</button>
+      </div>
+    </section>
+
+    <!-- ===== ゲーム画面 ===== -->
+    <section id="screen-game" class="screen">
+      <div class="game-top">
+        <span class="logo-text small" data-title>PARTY QUEST</span>
+        <span id="game-mode-label" class="pill">ボードモード</span>
+        <button id="btn-game-leave" class="btn btn-small btn-ghost">退出</button>
+      </div>
+      <!-- プレイヤー情報（コイン・トロフィー・所持アイテム・手番） -->
+      <div id="hud-players" class="hud-players"></div>
+
+      <div class="game-wrap">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- ラウンド表示と中央メッセージ -->
+        <div class="hud-center">
+          <div id="hud-round" class="hud-round"></div>
+          <div id="hud-msg" class="hud-msg hidden"></div>
+        </div>
+
+        <!-- 3D読み込み中 -->
+        <div id="view-loading" class="view-loading hidden">3Dを読み込み中…</div>
+
+        <!-- 入力待ち（サイコロ・アイテム使用／対象選択・ショップ・トロフィー購入など） -->
+        <div id="prompt-box" class="prompt-box hidden">
+          <div id="prompt-text" class="prompt-text"></div>
+          <div id="prompt-btns" class="prompt-btns"></div>
+          <div class="prompt-timer"><div id="prompt-timer-bar"></div></div>
+        </div>
+
+        <!-- ミニゲーム紹介・結果 -->
+        <div id="mg-overlay" class="overlay hidden"><div id="mg-card" class="overlay-card"></div></div>
+
+        <!-- ミニゲーム中のHUD（ステップ4：名前・残り時間・順位／深さ） -->
+        <div id="mg-hud" class="mg-hud hidden">
+          <div id="mg-hud-title" class="mg-hud-title"></div>
+          <div id="mg-hud-time" class="mg-hud-time"></div>
+          <div id="mg-hud-list"></div>
+        </div>
+
+        <!-- ミニゲーム中のタッチ操作（ステップ4：方向ボタン＋連打ボタン） -->
+        <div id="mg-controls" class="mg-controls hidden">
+          <div class="mg-dpad">
+            <button class="mg-dir up" data-dx="0" data-dy="-1" aria-label="上">▲</button>
+            <button class="mg-dir left" data-dx="-1" data-dy="0" aria-label="左">◀</button>
+            <button class="mg-dir right" data-dx="1" data-dy="0" aria-label="右">▶</button>
+            <button class="mg-dir down" data-dx="0" data-dy="1" aria-label="下">▼</button>
+          </div>
+          <button id="mg-act-btn" class="mg-act">連打！</button>
+        </div>
+
+        <!-- 最終結果 -->
+        <div id="result-overlay" class="overlay hidden"><div id="result-card" class="overlay-card result-card"></div></div>
+      </div>
+      <p id="key-help" class="tip"></p>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <script src="core.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>
