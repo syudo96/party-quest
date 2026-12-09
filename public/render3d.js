@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createCharacter } from './character.js'; // 他AI製の人型キャラモジュール（v0.8.1で差し替え）
 
 const PQ = window.PQ;
 const R = PQ.RULES;
@@ -21,8 +22,7 @@ const GAP = 1.15;        // マスの間隔
 const TILE_W = 1.0;      // マスの幅
 const TILE_H = 0.4;      // マスの高さ
 const TOP = TILE_H;      // マス上面の高さ（キャラが立つ高さ）
-const CHAR_SCALE = 0.95;  // キャラの大きさ
-const CHAR_H = 0.95 * CHAR_SCALE; // キャラの身長（頭のてっぺんまで）
+const CHAR_H = 0.9; // キャラの身長（頭のてっぺんまで。新キャラモジュールの設計値）
 const FONT = '"Hiragino Sans", "Hiragino Kaku Gothic ProN", Meiryo, system-ui, sans-serif';
 
 const TILE_COLORS = {
@@ -224,81 +224,16 @@ function textSprite(text, color) {
  * モデル（キャラ・トロフィー・装飾）
  * ===================================================================== */
 
-// キャラ：カプセル（体）＋球（頭）＋小物。足元が原点
-function buildCharacter(colorId, hatId) {
-  const base = new THREE.Color(PQ.colorHex(colorId));
-  const cBody = base.getHex();
-  const cHead = base.clone().lerp(new THREE.Color(0xffffff), 0.1).getHex();
-  const cDark = base.clone().multiplyScalar(0.7).getHex();
-  const cLight = base.clone().lerp(new THREE.Color(0xffffff), 0.45).getHex();
-
+// キャラ：他AI製の人型キャラモジュール（public/character.js）で生成する（v0.8.1）
+// ・外側の root が配置・移動・向き・沈み込みを担い、内側の char.group が見た目と内蔵アニメーションを担う二層構造
+// ・inner は互換用の入れ物（旧キャラ向けの手続きアニメは新キャラ内蔵アニメと競合するため廃止し、ここでは動かさない）
+function buildCharacter(colorId, variantIndex) {
   const root = new THREE.Group();
-  const inner = new THREE.Group(); // つぶれ・伸びの演出用
+  const inner = new THREE.Group();
   root.add(inner);
-
-  inner.add(mk(GEO.body, mat(cBody), 0, 0.3, 0));
-  for (const sx of [-1, 1]) {
-    const f = mk(GEO.foot, mat(cDark), sx * 0.1, 0.05, 0.04);
-    f.scale.set(1, 0.6, 1.3);
-    inner.add(f);
-    inner.add(mk(GEO.arm, mat(cBody), sx * 0.22, 0.32, 0.02));
-  }
-
-  const head = new THREE.Group();
-  head.position.y = 0.66;
-  inner.add(head);
-  head.add(mk(GEO.head, mat(cHead)));
-
-  const black = mat(0x2a2030, { flatShading: false, roughness: 0.4 });
-  const white = mat(0xffffff, { flatShading: false });
-  const pink = mat(0xff8a9a, { flatShading: false });
-  for (const sx of [-1, 1]) {
-    const e = mk(GEO.eye, black, sx * 0.085, 0.03, 0.215);
-    e.scale.set(1, 1.25, 0.6);
-    head.add(e);
-    head.add(mk(GEO.shine, white, sx * 0.085 + 0.012, 0.05, 0.236));
-    const ch = mk(GEO.cheek, pink, sx * 0.15, -0.05, 0.19);
-    ch.scale.set(1, 0.6, 0.35);
-    head.add(ch);
-  }
-  const mouth = mk(GEO.mouth, black, 0, -0.035, 0.236);
-  mouth.rotation.z = Math.PI; // 下向きの弧 = にっこり
-  head.add(mouth);
-
-  // 帽子・アクセサリー
-  if (hatId === 'cap') {
-    head.add(mk(GEO.capDome, mat(cDark), 0, 0.02, 0));
-    const brim = mk(GEO.capBrim, mat(cDark), 0, 0.075, 0.17);
-    brim.scale.set(1, 1, 0.75);
-    head.add(brim);
-  } else if (hatId === 'crown') {
-    head.add(mk(GEO.crown, GOLD_DS, 0, 0.27, 0));
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      head.add(mk(GEO.crownSpike, GOLD, Math.sin(a) * 0.145, 0.355, Math.cos(a) * 0.145));
-    }
-    head.add(mk(GEO.gem, mat(0xff4a5a, { flatShading: false, roughness: 0.3 }), 0, 0.27, 0.15));
-  } else if (hatId === 'glasses') {
-    const frame = mat(0x222222, { flatShading: false });
-    for (const sx of [-1, 1]) head.add(mk(GEO.lens, frame, sx * 0.085, 0.03, 0.235));
-    const br = mk(GEO.bridge, frame, 0, 0.03, 0.24);
-    br.rotation.z = Math.PI / 2;
-    head.add(br);
-  } else if (hatId === 'bear') {
-    for (const sx of [-1, 1]) {
-      head.add(mk(GEO.ear, mat(cBody), sx * 0.17, 0.19, -0.02));
-      head.add(mk(GEO.earIn, mat(cLight), sx * 0.17, 0.19, 0.035));
-    }
-  } else if (hatId === 'leaf') {
-    head.add(mk(GEO.stem, mat(0x3c7a2e), 0, 0.29, 0));
-    const lf = mk(GEO.leaf, mat(0x5cc85c), 0.08, 0.35, 0);
-    lf.scale.set(1.3, 0.25, 0.65);
-    lf.rotation.z = 0.5;
-    head.add(lf);
-  }
-
-  root.scale.setScalar(CHAR_SCALE);
-  return { root, inner, head };
+  const ch = createCharacter(PQ.colorHex(colorId), variantIndex);
+  inner.add(ch.group);
+  return { root, inner, char: ch };
 }
 
 // トロフィー（金色のプリミティブ）。台座の下が原点
@@ -446,6 +381,14 @@ export function createView(canvas, hooks = {}) {
         spinners.push(tr);
       }
     }
+    // 分岐マスの目印（ステップ8）：マスの隅に小さな白い矢印を置く
+    for (const bi of PQ.BRANCH_TILES) {
+      tilePos(bi, p);
+      const marker = mk(GEO.arrow, mat(0xffffff, { flatShading: false }), p.x + 0.34, TOP + 0.1, p.z + 0.34);
+      marker.rotation.x = Math.PI / 2; // 寝かせて盤面の模様っぽくする
+      marker.scale.setScalar(0.75);
+      boardGroup.add(marker);
+    }
 
     // 装飾（盤の外：家・木・岩・茂み、奥に丘）
     const place = (obj, x, z, ry = 0) => { obj.position.set(x, obj.position.y, z); obj.rotation.y = ry; boardGroup.add(obj); return obj; };
@@ -464,13 +407,13 @@ export function createView(canvas, hooks = {}) {
     place(buildBush(0.9), 4.2, -3.4);
     place(buildBush(0.8), -1.2, 3.4);
     place(buildBush(0.9), 1.6, 3.38);
-    // 内側の芝生の飾り
-    place(buildCoinPile(), -2.6, 0.55);
-    place(buildCoinPile(), 2.7, 0.4);
-    place(buildBush(0.7), -1.6, -0.75);
-    place(buildBush(0.6), 1.7, -0.8);
+    // 内側の芝生の飾り（ステップ8：内側ルートのマスと重ならない空き地ポケットに置く）
+    place(buildCoinPile(), -2.3, 1.15);
+    place(buildCoinPile(), 2.3, -1.15);
+    place(buildBush(0.7), -1.15, -1.15);
+    place(buildBush(0.6), 1.15, 1.15);
     const flowerColors = [0xff9fb8, 0xfff07a, 0xb79cff, 0xffffff];
-    [[-3.3, -0.5], [-0.8, 0.9], [0.9, 0.95], [3.3, -0.6], [-2.2, -0.9], [2.1, 0.9]].forEach(([x, z], i) => place(buildFlower(flowerColors[i % 4]), x, z));
+    [[-3.45, -1.15], [-1.5, 1.35], [1.5, 1.35], [3.45, -1.15], [-3.45, 1.15], [3.45, 1.15]].forEach(([x, z], i) => place(buildFlower(flowerColors[i % 4]), x, z));
     // 奥の丘（画面上端からはみ出さないよう低めにする）
     [[-5.2, -5.4, 1.5, 0.9], [-2.3, -6.0, 1.9, 1.2], [1.6, -5.9, 1.7, 1.0], [5.0, -5.3, 1.4, 0.8]].forEach(([x, z, r, h]) => {
       const hill = mk(new THREE.ConeGeometry(r, h, 7, 1), mat(0x9ed47e), x, h / 2 - 0.35, z);
@@ -539,7 +482,9 @@ export function createView(canvas, hooks = {}) {
   const bladeMeshes = [];
   for (let i = 0; i < 3; i++) {
     const bg = new THREE.Group();
-    const discMat = mat(0xd7dde6, { metalness: 0.65, roughness: 0.3 });
+    // 予告中は半透明にするので、マテリアルは刃ごとに複製して透明度を個別に変えられるようにする
+    const discMat = mat(0xd7dde6, { metalness: 0.65, roughness: 0.3 }).clone();
+    discMat.transparent = true;
     bg.add(mk(new THREE.CylinderGeometry(0.42, 0.42, 0.09, 24), discMat, 0, 0, 0));
     for (let k = 0; k < 6; k++) {
       const a = (k / 6) * Math.PI * 2;
@@ -547,7 +492,9 @@ export function createView(canvas, hooks = {}) {
       tooth.rotation.y = -a;
       bg.add(tooth);
     }
-    bg.add(mk(new THREE.SphereGeometry(0.13, 10, 8), mat(0xe14b4b, { roughness: 0.4 }), 0, 0.09, 0));
+    const hubMat = mat(0xe14b4b, { roughness: 0.4 }).clone();
+    hubMat.transparent = true;
+    bg.add(mk(new THREE.SphereGeometry(0.13, 10, 8), hubMat, 0, 0.09, 0));
     bg.visible = false;
     bladeGroup.add(bg);
     bladeMeshes.push(bg);
@@ -737,7 +684,7 @@ export function createView(canvas, hooks = {}) {
   let st = null;
   let mode = 'board';
   let sceneKind = 'board'; // 'board' | 'mini'（仮ステージ） | 'bomb' | 'dig'
-  const chars = new Map(); // pid → { root, inner, head, colorId, hat, move, placed, phase }
+  const chars = new Map(); // pid → { root, inner, char, colorId, variant, move, placed, phase }
   const effects = [];
 
   /* =====================================================================
@@ -774,7 +721,7 @@ export function createView(canvas, hooks = {}) {
     if (b.blades) {
       out.blades = b.blades.map((bb, i) => {
         const ba = (a.blades || [])[i] || bb;
-        return { x: ba.x + (bb.x - ba.x) * f, y: ba.y + (bb.y - ba.y) * f };
+        return { x: ba.x + (bb.x - ba.x) * f, y: ba.y + (bb.y - ba.y) * f, warn: !!bb.warn };
       });
     }
     if (a.needle != null && b.needle != null) out.needle = a.needle + (b.needle - a.needle) * f;
@@ -818,13 +765,14 @@ export function createView(canvas, hooks = {}) {
     for (const pid of Array.from(chars.keys())) if (!ids.has(pid)) removeChar(pid);
     players.forEach((p, i) => {
       const c = chars.get(p.id);
-      if (c && c.colorId === p.color && c.hat === p.hat) return;
+      if (c && c.colorId === p.color && c.variant === i) return;
       if (c) removeChar(p.id);
-      const built = buildCharacter(p.color, p.hat);
-      // 後半の数値はステップ7のアニメーション用（前フレーム位置・速度・つぶれ時刻など）
+      // 色はプレイヤーカラー、バリアント（アクセサリー）は席順 0〜3 を新キャラモジュールへ渡す
+      const built = buildCharacter(p.color, i);
+      // 後半の数値は外側アニメーション用（前フレーム位置・速度・正解の跳ね時刻など）
       const nc = Object.assign(built, {
-        colorId: p.color, hat: p.hat, move: null, placed: false, phase: i * 1.7,
-        px: null, pz: null, vx: 0, vz: 0, bobPh: 0, squashAt: 0, bounceAt: 0, arrowProg: null,
+        colorId: p.color, variant: i, move: null, placed: false, phase: i * 1.7,
+        px: null, pz: null, vx: 0, vz: 0, bounceAt: 0, arrowProg: null,
       });
       scene.add(nc.root);
       chars.set(p.id, nc);
@@ -1121,20 +1069,6 @@ export function createView(canvas, hooks = {}) {
     const smg = st.mg ? (sampleMg(now) || st.mg) : null;
     const celeb = celebrateSet();
     const moveScene = ['bomb', 'ice', 'color', 'blade'].includes(sceneKind);
-    // ぶつかった瞬間の検出（移動系ミニゲーム共通）：接近した生存キャラ同士に「つぶれ」を付ける
-    if (moveScene && smg && smg.subphase === 'play') {
-      const alivePs = smg.players.filter((x) => x.alive);
-      for (let i = 0; i < alivePs.length; i++) {
-        for (let j = i + 1; j < alivePs.length; j++) {
-          if (Math.hypot(alivePs[i].x - alivePs[j].x, alivePs[i].y - alivePs[j].y) < 0.55) {
-            for (const pp of [alivePs[i], alivePs[j]]) {
-              const cc = chars.get(pp.id);
-              if (cc && now - cc.squashAt > 350) cc.squashAt = now;
-            }
-          }
-        }
-      }
-    }
     for (const [pid, c] of chars) {
       if (!st.players.some((p) => p.id === pid)) continue;
       let moving = false;
@@ -1149,13 +1083,14 @@ export function createView(canvas, hooks = {}) {
           const f = k - i;
           c.root.position.lerpVectors(tmpA, tmpB, f);
           c.root.position.y = TOP + Math.sin(f * Math.PI) * 0.55;
-          // 踏み切りでつぶれ、空中で伸びる
-          const squash = f < 0.15 ? 1 - f / 0.15 : 0;
-          const stretch = Math.sin(f * Math.PI) * 0.12;
-          c.inner.scale.set(1 + squash * 0.15 - stretch * 0.5, 1 - squash * 0.22 + stretch, 1 + squash * 0.15 - stretch * 0.5);
-          c.inner.rotation.x = Math.sin(f * Math.PI) * 0.3; // ジャンプ中の前傾（ステップ7）
           // 進む方向を向く
           c.root.rotation.y = angleLerp(c.root.rotation.y, Math.atan2(tmpB.x - tmpA.x, tmpB.z - tmpA.z), Math.min(1, dt * 14));
+          // 新キャラ側のアニメーション：歩行に見える speed を渡し、空中では grounded=false にする
+          c.char.update(dt, {
+            speed: 2.4,
+            grounded: Math.sin(f * Math.PI) < 0.3,
+            celebrating: false, panicking: false, fallen: false,
+          });
           c.placed = true;
         } else {
           c.move = null;
@@ -1203,8 +1138,6 @@ export function createView(canvas, hooks = {}) {
         tmpT.set(stationX(idx, st.players.length), 0, 0.6);
         c.root.position.copy(tmpT);
         c.placed = true;
-        // プレイ中は掘る動きで小刻みに跳ねる
-        c.inner.position.y = st.mg.subphase === 'play' ? Math.abs(Math.sin(now / 70 + c.phase * 3)) * 0.06 : 0;
       } else if (sceneKind === 'mini') {
         restTarget(pid, tmpT);
         // ミニゲーム（仮）ステージ：回る円盤の上にそのまま乗せる
@@ -1225,10 +1158,14 @@ export function createView(canvas, hooks = {}) {
           c.root.position.lerp(tmpT, Math.min(1, dt * 10));
         }
       }
-      /* ===== キャラアニメーション（ステップ7：外部モデルなしの手続きアニメ） =====
-       * ・速度（前フレームとの位置差分）から前傾・上下動を決める
-       * ・待機中は呼吸の揺れ、爆弾持ちはパニック震え、脱落中は回転しながら沈む
-       * ・勝者はジャンプ＋回転の喜びモーション
+      /* ===== キャラアニメーション（v0.8.1：新キャラモジュールへ委譲） =====
+       * 旧キャラ向けの手続きアニメ（呼吸・前傾・つぶれ・バウンド等）は新キャラの
+       * 内蔵アニメーションと競合するため廃止した。ここでは外側の状態を
+       * char.update(dt, state) の state に変換して渡し、向きだけを外側で制御する。
+       * ・speed：移動系ミニゲームでは平滑化した水平速度、それ以外は 0
+       * ・celebrating：結果表示中の勝者（arrow の正解直後の小さな喜びも含む）
+       * ・panicking：ボムパスで爆弾を持っている間
+       * ・fallen：移動系ミニゲームで脱落している間（沈み込みは root 側の演出と併用）
        */
       const dtS = Math.max(dt, 0.001);
       const ivx = (c.root.position.x - (c.px != null ? c.px : c.root.position.x)) / dtS;
@@ -1240,52 +1177,22 @@ export function createView(canvas, hooks = {}) {
       const speed = Math.hypot(c.vx, c.vz);
       const mpA = smg ? smg.players.find((x) => x.id === pid) : null;
       const falling = !!(moveScene && mpA && !mpA.alive);
-      const celebrating = !!(celeb && celeb.has(pid) && !falling);
+      const arrowCheer = sceneKind === 'arrow' && now - c.bounceAt < 400; // 正解が進んだ直後だけ小さく喜ぶ
+      const celebrating = !falling && (!!(celeb && celeb.has(pid)) || arrowCheer);
+      const panicking = !!(sceneKind === 'bomb' && st.mg && st.mg.holder === pid && st.mg.subphase === 'play');
 
-      // 向き：脱落中と喜び中は回り続け、それ以外はカメラの方へ戻る
-      if (falling) c.root.rotation.y += dt * 7;
-      else if (celebrating) c.root.rotation.y += dt * 5.5;
-      else c.root.rotation.y = angleLerp(c.root.rotation.y, 0, Math.min(1, dt * 6));
-
-      // 前傾・横傾け（移動中のみ。速いほど大きく）
-      let leanX = 0, leanZ = 0;
-      if (moveScene && !falling && !celebrating) {
-        leanX = THREE.MathUtils.clamp(c.vz * 0.09, -0.42, 0.42);
-        leanZ = THREE.MathUtils.clamp(-c.vx * 0.09, -0.42, 0.42);
-      }
-      // 爆弾持ちのパニック震え
-      let panX = 0;
-      if (sceneKind === 'bomb' && st.mg && st.mg.holder === pid && st.mg.subphase === 'play') {
-        panX = Math.sin(now / 26) * 0.022;
-        leanZ += Math.sin(now / 21) * 0.05;
-      }
-      c.inner.rotation.x = leanX;
-      c.inner.rotation.z = leanZ;
-      c.inner.position.x = panX;
-
-      // 上下動：移動中は小走りのバウンド、勝者は大きなジャンプ、正解の跳ねもここで
-      if (sceneKind !== 'dig') { // 発掘は専用の跳ね方（上の分岐で設定済み）
-        let bobY = 0;
-        if (moveScene && speed > 0.4 && !falling && !celebrating) {
-          c.bobPh += dt * (6 + speed * 3.2);
-          bobY = Math.abs(Math.sin(c.bobPh)) * 0.07 * Math.min(1, speed / 2.5);
-        }
-        if (celebrating) bobY = Math.abs(Math.sin(now / 130 + c.phase)) * 0.3;
-        const bAge = now - c.bounceAt;
-        if (bAge >= 0 && bAge < 300) bobY = Math.max(bobY, Math.sin((bAge / 300) * Math.PI) * 0.22);
-        c.inner.position.y = bobY;
+      // 向き：移動中は速度方向（正面 +Z）へ滑らかに向け、静止時は最後の向きを維持する
+      if (!falling && speed > 0.6) {
+        c.root.rotation.y = angleLerp(c.root.rotation.y, Math.atan2(c.vx, c.vz), Math.min(1, dt * 10));
       }
 
-      // スケール：呼吸の揺れ＋ぶつかった瞬間のつぶれ→戻る
-      const b = Math.sin(now / 320 + c.phase) * 0.03;
-      let sy = 1 + b, sxz = 1 - b * 0.5;
-      const sqAge = now - c.squashAt;
-      if (sqAge >= 0 && sqAge < 260) {
-        const s = Math.sin((sqAge / 260) * Math.PI);
-        sy *= 1 - 0.3 * s;
-        sxz *= 1 + 0.16 * s;
-      }
-      c.inner.scale.set(sxz, sy, sxz);
+      c.char.update(dt, {
+        speed: moveScene ? speed : 0,
+        grounded: true, // ジャンプ移動中の空中判定はボード移動側で渡す。ここでは常に接地扱い（fallen が優先される）
+        celebrating,
+        panicking,
+        fallen: falling,
+      });
     }
   }
 
@@ -1380,6 +1287,7 @@ export function createView(canvas, hooks = {}) {
     }
     if (sceneKind === 'dig') syncDigVisuals();
     // かいてんブレード：刃の位置を補間済み mg から反映し、高速回転させる（ステップ7）
+    // 予告フェーズ中（warn）の刃は半透明で描く（ステップ8）
     if (sceneKind === 'blade' && st && st.mg) {
       const smg2 = sampleMg(now) || st.mg;
       bladeMeshes.forEach((bm, i) => {
@@ -1388,6 +1296,8 @@ export function createView(canvas, hooks = {}) {
         if (bl) {
           bm.position.set(bl.x, 0.3, bl.y);
           bm.rotation.y = now / 35 + i * 2.1;
+          const op = bl.warn ? 0.35 : 1;
+          bm.traverse((m) => { if (m.isMesh) m.material.opacity = op; });
         }
       });
     }
@@ -1541,7 +1451,8 @@ export function createView(canvas, hooks = {}) {
       }
       if (ev.type === 'move') {
         const c = chars.get(ev.pid);
-        if (c) c.move = { path: ev.path, from: (ev.path[0] - 1 + PQ.BOARD_SIZE) % PQ.BOARD_SIZE, start: now, lastStep: -1 };
+        // 始点はエンジンが ev.from で教えてくれる（ステップ8：分岐ルートでは「前の番号」とは限らない）
+        if (c) c.move = { path: ev.path, from: ev.from != null ? ev.from : (ev.path[0] - 1 + PQ.BOARD_SIZE) % PQ.BOARD_SIZE, start: now, lastStep: -1 };
       }
       if (ev.type === 'trophy') {
         const hp = headPos(ev.pid);

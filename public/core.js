@@ -13,7 +13,7 @@
 
   // ===== 基本設定（タイトルはここを変えれば全体に反映される） =====
   const TITLE = 'Party Quest';
-  const VERSION = '0.7.0';
+  const VERSION = '0.8.1';
 
   const MAX_PLAYERS = 4;
   const MIN_PLAYERS = 2;
@@ -54,7 +54,7 @@
     ICE_MS: 75000,          // 氷盤の制限時間（安全装置。ステップ6で90秒→75秒に短縮）
     ICE_R_START: 3.0,       // 氷盤の最初の半径
     ICE_R_MIN: 1.5,         // 氷盤の最小半径（時間でここまで縮む）
-    ICE_SHRINK: 0.025,      // 氷盤が縮む速さ（半径/秒。ステップ6で0.018→0.025に加速し、Bot同士でも決着を早める）
+    ICE_SHRINK: 0.04,       // 氷盤が縮む速さ（半径/秒。0.018→0.025→0.04と加速。ユーザーの実機フィードバックで「もっと速くていい」）
     ICE_SPEED: 3.4,         // 氷盤での最高速度
     COLOR_MS: 90000,        // カラーフロアの制限時間（安全装置）
     COLOR_AREA: 2.75,       // カラーフロアの移動範囲（中心からの最大値）
@@ -67,7 +67,12 @@
     ARROW_SEQ_START: 3,     // 最初のシーケンスの長さ（クリアするたびに+1、上限あり）
     ARROW_SEQ_MAX: 8,       // シーケンスの最大長
     BLADE_MS: 90000,        // かいてんブレードの制限時間（安全装置）
-    BLADE_COUNT: 3,         // 刃の数
+    BLADE_COUNT: 3,         // 刃の最大数（開始時は2個で、途中でもう1個増える）
+    BLADE_START_COUNT: 2,   // 開始時の刃の数（ステップ8：開始直後の即死対策で3→2に）
+    BLADE_WARN_MS: 2500,    // 開始直後の予告フェーズ（この間、刃は半透明で接触判定なし）
+    BLADE_ADD_MS: 25000,    // 3個目の刃が追加される時刻（開始から）
+    BLADE_ADD_WARN_MS: 1000, // 追加された刃の予告時間（この間は接触判定なし）
+    BLADE_SPAWN_DIST: 1.8,  // 刃の出現位置は全プレイヤーからこれ以上離す
     BLADE_R: 0.42,          // 刃の半径
     BLADE_SPEED: 2.2,       // 刃の最初の速さ（単位/秒。時間で加速）
     BLADE_SPEED_MAX: 4.4,   // 刃の最高速度
@@ -119,7 +124,11 @@
   const MODES = ['board', 'mini'];
   const BOT_NAMES = ['ピコボット', 'ルナ', 'ノヴァ', 'ポポ', 'モチ', 'ソラ'];
 
-  // ===== ボード（9×5 の外周 = 24マス。左上から時計回り） =====
+  // ===== ボード（9×5。外周24マス＋内側ルート9マス＝全33マス） =====
+  // ステップ8で一本道ループから「複数ルート式」に作り替え：
+  // 外周は従来どおり左上から時計回り（マス番号 0〜23、座標・並びは不変）。
+  // 内側ルートは z=2 の横の近道（x=1〜7）と、中央 (4,2) から上下のトロフィーへつながる連絡路。
+  // 移動は「次のマス候補」方式：分岐マスでは候補が2つ以上になり、進路選択が出る。
   const BOARD_COLS = 9;
   const BOARD_ROWS = 5;
   const BOARD_LAYOUT = [
@@ -136,8 +145,103 @@
     for (let y = BOARD_ROWS - 2; y >= 1; y--) cells.push([0, y]);
     return cells;
   }
-  const BOARD = buildBoardCells().map(([x, y], i) => ({ i, x, y, type: BOARD_LAYOUT[i] }));
-  const BOARD_SIZE = BOARD.length; // 24
+  const OUTER_SIZE = 24; // 外周マスの数
+  // 内側ルートの9マス（マス番号 24〜32）。中央 (4,2) はイベントマス
+  const INNER_CELLS = [
+    [1, 2], [2, 2], [3, 2], [4, 2], [5, 2], [6, 2], [7, 2], // 横の近道（左→右）
+    [4, 1], [4, 3],                                          // 縦の連絡路
+  ];
+  const INNER_LAYOUT = [
+    'plus', 'item', 'minus', 'event', 'plus', 'event', 'item', // (1,2)〜(7,2)
+    'plus', 'minus',                                           // (4,1)・(4,3)
+  ];
+  const BOARD = buildBoardCells().map(([x, y], i) => ({ i, x, y, type: BOARD_LAYOUT[i] }))
+    .concat(INNER_CELLS.map(([x, y], k) => ({ i: OUTER_SIZE + k, x, y, type: INNER_LAYOUT[k] })));
+  const BOARD_SIZE = BOARD.length; // 33
+
+  // 主要マスの番号（座標から決まる）
+  const CELL_TROPHY_TOP = 4;    // (4,0) 上辺中央のトロフィー
+  const CELL_RIGHT_MID = 10;    // (8,2) 右辺中央
+  const CELL_TROPHY_BOTTOM = 16; // (4,4) 下辺中央のトロフィー
+  const CELL_LEFT_MID = 22;     // (0,2) 左辺中央
+  const CELL_CENTER = 27;       // (4,2) 中央
+  const CELL_LINK_TOP = 31;     // (4,1)
+  const CELL_LINK_BOTTOM = 32;  // (4,3)
+
+  // 内側ルートの隣接関係（双方向。移動は「来たマス以外」へ進む）
+  const LINKS = {
+    24: [22, 25], 25: [24, 26], 26: [25, 27], 27: [26, 28, 31, 32],
+    28: [27, 29], 29: [28, 30], 30: [29, 10], 31: [4, 27], 32: [16, 27],
+  };
+  // 外周の分岐マス：[外周の次マス, 内側への入口]（先頭＝既定の進路）
+  const BRANCH_NEXT = {
+    22: [23, 24], // (0,2) 左辺中央
+    10: [11, 30], // (8,2) 右辺中央
+    4: [5, 31],   // (4,0) 上辺中央トロフィー
+    16: [17, 32], // (4,4) 下辺中央トロフィー
+  };
+  // 分岐マスの一覧（描画側で目印を付けるのに使う）
+  const BRANCH_TILES = [4, 10, 16, 22, 27];
+
+  // マス pos から、来たマス from を考慮した「次のマス候補」を返す
+  // 連絡路 (4,1)・(4,3) は「来た側の反対へ進む」だけなので候補は1つ（分岐として扱わない）
+  function nextCandidates(pos, from) {
+    if (BRANCH_NEXT[pos]) return BRANCH_NEXT[pos].slice();
+    if (pos === CELL_CENTER) {
+      const ns = LINKS[CELL_CENTER].filter((c) => c !== from);
+      // 進行方向（来たマスの反対側）を先頭にする
+      const opp = { 26: 28, 28: 26, 31: 32, 32: 31 }[from];
+      if (opp != null && ns.includes(opp)) return [opp].concat(ns.filter((c) => c !== opp));
+      return ns;
+    }
+    if (LINKS[pos]) {
+      const ns = LINKS[pos].filter((c) => c !== from);
+      return ns.length ? ns : LINKS[pos].slice();
+    }
+    return [(pos + 1) % OUTER_SIZE]; // 外周の通常マスは時計回りの次
+  }
+
+  // 分岐の選択肢ラベル（行き先マスの座標ではなく、意味ベースの短い文にする）
+  function branchLabel(fromPos, toPos) {
+    const LABELS = {
+      '22>23': '外周を進む', '22>24': '近道に入る',
+      '10>11': '外周を進む', '10>30': '近道に入る',
+      '4>5': '外周を進む', '4>31': '中央への近道に入る',
+      '16>17': '外周を進む', '16>32': '中央への近道に入る',
+      '31>4': 'トロフィーマスへ戻る', '31>27': '中央へ進む',
+      '32>16': 'トロフィーマスへ戻る', '32>27': '中央へ進む',
+      '27>26': '近道を左へ進む', '27>28': '近道を右へ進む',
+      '27>31': '上のトロフィー方面へ', '27>32': '下のトロフィー方面へ',
+    };
+    const key = fromPos + '>' + toPos;
+    if (LABELS[key]) return LABELS[key];
+    if (toPos === CELL_CENTER) return '中央へ進む';
+    if (toPos < OUTER_SIZE) return '外周へ出る';
+    return '近道を進む';
+  }
+
+  // 各マスから一番近いトロフィーマスまでの距離（マスグラフの幅優先探索。Bot の進路選択用）
+  const TROPHY_DIST = (() => {
+    // 逆向きの辺を作って、トロフィーマスから多始点 BFS
+    const rev = BOARD.map(() => []);
+    for (const cell of BOARD) {
+      const nexts = BRANCH_NEXT[cell.i]
+        ? BRANCH_NEXT[cell.i]
+        : LINKS[cell.i] ? LINKS[cell.i]
+        : [(cell.i + 1) % OUTER_SIZE];
+      for (const n of nexts) rev[n].push(cell.i);
+    }
+    const dist = BOARD.map(() => Infinity);
+    const queue = [];
+    for (const cell of BOARD) if (cell.type === 'trophy') { dist[cell.i] = 0; queue.push(cell.i); }
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const pre of rev[cur]) {
+        if (dist[pre] === Infinity) { dist[pre] = dist[cur] + 1; queue.push(pre); }
+      }
+    }
+    return dist;
+  })();
 
   const TILE_INFO = {
     start:  { name: 'スタート',     desc: 'コイン+3' },
@@ -166,7 +270,7 @@
     { id: 'dig',   name: '連打発掘レース', desc: 'ボタンを連打して掘り進め！30秒で一番深く掘った人が1位' },
     { id: 'stop',  name: 'タイミングストップ', desc: '左右に動く針をボタン1回で止める。真ん中のゾーンの中心に一番近い人が1位。途中で針が速くなるフェイントあり！' },
     { id: 'arrow', name: 'やじるしラッシュ', desc: '表示された矢印の並びを、同じ順番に方向入力！間違えると最初からやり直し。60秒で一番たくさんクリアした人が1位' },
-    { id: 'blade', name: 'かいてんブレード', desc: '跳ね回る刃を避け続ける生存ゲーム。刃に触れたら脱落、最後まで残った人が1位。刃はだんだん速くなる' },
+    { id: 'blade', name: 'かいてんブレード', desc: '跳ね回る刃を避け続ける生存ゲーム。刃に触れたら脱落、最後まで残った人が1位。刃は半透明の予告つきで現れ、途中でもう1個増える' },
   ];
   // 実際に遊べるミニゲーム（全7種）
   const MG_IMPLEMENTED = ['bomb', 'ice', 'color', 'dig', 'stop', 'arrow', 'blade'];
@@ -248,7 +352,8 @@
       this.miniGames = S.miniGames || RULES.MINI_MODE_GAMES; // ミニモードの試合数
       this.players = players.map((p) => ({
         id: p.id, name: p.name, color: p.color, hat: p.hat, bot: !!p.bot,
-        pos: 0, coins: this.startCoins, trophies: 0, mgWins: 0, mgPoints: 0,
+        pos: 0, from: -1, // from: 直前にいたマス（内側ルートの進行方向の判定に使う）
+        coins: this.startCoins, trophies: 0, mgWins: 0, mgPoints: 0,
         coinsEarned: 0, // 累計で獲得したコイン（ボーナス表彰「大富豪」用）
         itemUses: 0,    // アイテムを使った回数（ボーナス表彰「アイテム使い」用）
         bonus: 0,       // ボーナス表彰でもらったトロフィー数
@@ -256,6 +361,7 @@
       }));
       // アイテムまわりの集計（バランス確認・テスト用）
       this.stats = { itemUsed: { glove: 0, bomb: 0, dice2: 0, rocket: 0, swapitem: 0 }, itemGained: 0, shopBought: 0, shieldBlocked: 0, itemTileFallback: 0,
+        board: { branch: 0, innerSteps: 0 }, // ステップ8：分岐選択の回数と、内側ルートを通過した歩数
         mg: { realPlays: 0, stubPlays: 0, bombPlays: 0, digPlays: 0, icePlays: 0, colorPlays: 0, stopPlays: 0, arrowPlays: 0, bladePlays: 0, bombExplosions: 0, digTotalDepth: 0, falls: 0, colorRounds: 0 } };
       this.lastMgRanking = null; // 直近のミニゲームの順位（次ラウンドの手番順に使う）
       this.mg = null;          // 進行中のミニゲーム（ステップ4の共通基盤。{ id, subphase, mp: {pid: 状態}, ... }）
@@ -409,6 +515,21 @@
           return { kind: 'shop', buy: null };
         }
         case 'trophy': return { kind: 'trophy', buy: true };
+        case 'branch': {
+          // 進路選択：人間は時間切れで先頭の候補（外周側が既定）。
+          // Bot は一番近いトロフィーマスまでの距離が短くなる方を優先し、同等ならランダム。
+          // ただし「来たマスへ引き返す（Uターン）」候補は、他に候補があるときは選ばない
+          const choices = (pr.options && pr.options.choices) || [];
+          if (!choices.length) return { kind: 'branch' };
+          if (timeout) return { kind: 'branch', to: choices[0].to };
+          const p = this.getP(pr.pid);
+          const forward = choices.filter((c) => !p || c.to !== p.from);
+          const pool = forward.length ? forward : choices;
+          let best = Infinity;
+          for (const c of pool) best = Math.min(best, TROPHY_DIST[c.to]);
+          const cand = pool.filter((c) => TROPHY_DIST[c.to] === best);
+          return { kind: 'branch', to: pick(this.rng, cand).to };
+        }
         default: return { kind: pr.kind };
       }
     }
@@ -421,6 +542,7 @@
       else if (pr.kind === 'target') this.resolveTarget(p, pr, act);
       else if (pr.kind === 'shop') this.resolveShop(p, act);
       else if (pr.kind === 'trophy') this.doTrophy(p, !!act.buy, !!pr.options.passing);
+      else if (pr.kind === 'branch') this.resolveBranch(p, pr, act);
     }
 
     // --- アイテム ---
@@ -475,6 +597,7 @@
           p.itemUses++;
           const q = pick(this.rng, this.players.filter((x) => x.id !== p.id));
           const t = p.pos; p.pos = q.pos; q.pos = t;
+          p.from = -1; q.from = -1; // 瞬間移動したので進行方向はリセット
           this.ev({
             type: 'item_swap', pid: p.id, target: q.id, item: 'swapitem',
             snap: [{ pid: p.id, pos: p.pos }, { pid: q.id, pos: q.pos }],
@@ -593,28 +716,75 @@
       });
     }
 
-    // 1マスずつ進む。途中でトロフィーマスを通過し、コインが足りていれば止まって購入確認
+    // 1マスずつ進む。途中でトロフィーマスを通過し、コインが足りていれば止まって購入確認。
+    // 分岐マス（次の候補が2つ以上）に残り歩数つきで差しかかったら、進路選択のプロンプトを出す
     continueMove() {
       const p = this.getP(this.move.pid);
+      const from0 = p.pos; // この区間の移動の始点（描画側のジャンプ開始マス）
       const path = [];
       let stopForTrophy = false;
+      let stopForBranch = false;
       while (this.move.remain > 0) {
-        p.pos = (p.pos + 1) % BOARD_SIZE;
-        path.push(p.pos);
+        const cands = nextCandidates(p.pos, p.from);
+        if (cands.length > 1) { stopForBranch = true; break; }
+        const nx = cands[0];
+        p.from = p.pos;
+        p.pos = nx;
+        path.push(nx);
         this.move.remain--;
-        if (this.move.remain > 0 && BOARD[p.pos].type === 'trophy' && p.coins >= RULES.TROPHY_COST) {
+        if (nx >= OUTER_SIZE) this.stats.board.innerSteps++;
+        // トロフィーの通過購入は1回の移動で最大1回まで（中央の十字路を回って何度も買えないように）
+        if (this.move.remain > 0 && !this.move.trophyDone && BOARD[p.pos].type === 'trophy' && p.coins >= RULES.TROPHY_COST) {
           stopForTrophy = true;
+          this.move.trophyDone = true;
           break;
         }
       }
       this.phase = 'moving';
-      this.ev({ type: 'move', pid: p.id, path });
+      if (path.length) this.ev({ type: 'move', pid: p.id, path, from: from0 });
       this.emitState();
       this.schedule(path.length * RULES.STEP_MS + 250, () => {
         if (stopForTrophy) {
           this.phase = 'trophy';
           this.ev({ type: 'tile', pid: p.id, tile: 'trophy', text: `${p.name} はトロフィーマスを通過中…` });
           this.setPrompt(p.id, 'trophy', { cost: RULES.TROPHY_COST, passing: true });
+        } else if (stopForBranch) {
+          this.setPrompt(p.id, 'branch', { choices: this.branchChoices(p) });
+        } else {
+          this.move = null;
+          this.landOn(p);
+        }
+      });
+    }
+
+    // 分岐マスでの選択肢（行き先＋意味ベースのラベル）
+    branchChoices(p) {
+      return nextCandidates(p.pos, p.from).map((to) => ({ to, label: branchLabel(p.pos, to) }));
+    }
+
+    // 進路が選ばれた：選んだマスへ1歩進み、残り歩数があれば移動を続ける
+    resolveBranch(p, pr, act) {
+      const choices = (pr.options && pr.options.choices) || [];
+      let to = choices.length ? choices[0].to : null;
+      if (act && choices.some((c) => c.to === act.to)) to = act.to;
+      if (to == null || !this.move) { this.move = null; this.landOn(p); return; }
+      this.stats.board.branch++;
+      const from = p.pos;
+      p.from = p.pos;
+      p.pos = to;
+      this.move.remain--;
+      if (to >= OUTER_SIZE) this.stats.board.innerSteps++;
+      this.phase = 'moving';
+      this.ev({ type: 'move', pid: p.id, path: [to], from });
+      this.emitState();
+      this.schedule(RULES.STEP_MS + 250, () => {
+        if (this.move.remain > 0 && !this.move.trophyDone && BOARD[p.pos].type === 'trophy' && p.coins >= RULES.TROPHY_COST) {
+          this.move.trophyDone = true; // 通過購入は1回の移動で最大1回まで
+          this.phase = 'trophy';
+          this.ev({ type: 'tile', pid: p.id, tile: 'trophy', text: `${p.name} はトロフィーマスを通過中…` });
+          this.setPrompt(p.id, 'trophy', { cost: RULES.TROPHY_COST, passing: true });
+        } else if (this.move.remain > 0) {
+          this.continueMove();
         } else {
           this.move = null;
           this.landOn(p);
@@ -719,6 +889,7 @@
           let to = p.pos;
           while (to === p.pos) to = randInt(this.rng, 0, BOARD_SIZE - 1);
           p.pos = to;
+          p.from = -1; // 瞬間移動したので進行方向はリセット
           out.snap.push({ pid: p.id, pos: to });
           out.text = `イベント「${e.name}」${p.name} はどこかへ飛ばされた！`;
           break;
@@ -730,6 +901,7 @@
         case 'swap': {
           const q = pick(this.rng, this.players.filter((x) => x.id !== p.id));
           const t = p.pos; p.pos = q.pos; q.pos = t;
+          p.from = -1; q.from = -1; // 瞬間移動したので進行方向はリセット
           out.snap.push({ pid: p.id, pos: p.pos }, { pid: q.id, pos: q.pos });
           out.text = `イベント「${e.name}」${p.name} と ${q.name} の位置が入れ替わった！`;
           break;
@@ -803,7 +975,7 @@
         radius: mg.arenaR != null ? r2(mg.arenaR) : null, // 氷盤の現在の半径
         needle: mg.needlePos != null ? r2(mg.needlePos) : null, // タイミングストップの針位置（-1〜1）
         zone: mg.id === 'stop' ? RULES.STOP_ZONE : null, // タイミングストップの中心ゾーン半幅
-        blades: mg.blades ? mg.blades.map((b) => ({ x: r2(b.x), y: r2(b.y) })) : null, // かいてんブレードの刃の位置
+        blades: mg.blades ? mg.blades.map((b) => ({ x: r2(b.x), y: r2(b.y), warn: this.now < (b.warnUntil || 0) })) : null, // かいてんブレードの刃の位置（warn=true の間は予告表示で接触判定なし）
         players: this.players.map((p) => {
           const mp = mg.mp[p.id];
           return {
@@ -898,15 +1070,14 @@
       } else if (gid === 'blade') {
         mg.endsAt = mg.playAt;
         this.stats.mg.bladePlays++;
-        // 跳ね回る刃を用意する（位置と向きはランダム）
+        // 跳ね回る刃を用意する（ステップ8：開始時は2個だけ。全プレイヤーから離れた縁寄りに出し、
+        // 開始から BLADE_WARN_MS の間は予告フェーズ＝接触判定なしにして、開始直後の即死を防ぐ）
         mg.blades = [];
-        for (let i = 0; i < RULES.BLADE_COUNT; i++) {
-          const a = this.rng() * Math.PI * 2;
-          const va = this.rng() * Math.PI * 2;
-          mg.blades.push({
-            x: Math.cos(a) * 1.4, y: Math.sin(a) * 1.4,
-            vx: Math.cos(va) * RULES.BLADE_SPEED, vy: Math.sin(va) * RULES.BLADE_SPEED,
-          });
+        mg.bladeAdded = false; // 3個目を追加したかどうか
+        for (let i = 0; i < RULES.BLADE_START_COUNT; i++) {
+          const b = this.mgBladeSpawn(mg);
+          b.warnUntil = mg.playAt + RULES.BLADE_WARN_MS; // プレイ開始から2.5秒は予告
+          mg.blades.push(b);
         }
       }
       this.stats.mg.realPlays++;
@@ -1487,7 +1658,45 @@
       }
     }
 
-    // --- かいてんブレード（ステップ7） ---
+    // --- かいてんブレード（ステップ7／ステップ8で開始直後の即死対策） ---
+    // 刃の出現位置を決める：全プレイヤーから BLADE_SPAWN_DIST 以上離れた場所を探す。
+    // プレイヤーが円形に並ぶ開始直後は「対角・縁寄り」しか条件を満たさないので、
+    // ランダム任せにせず、角度×半径の候補を縁側から走査して最初に満たした場所を使う。
+    // どうしても見つからなければ、走査の中で一番遠かった場所を使う
+    mgBladeSpawn(mg) {
+      const maxR = RULES.BOMB_ARENA_R - RULES.BLADE_R;
+      const minDistToPlayers = (x, y) => {
+        let md = Infinity;
+        for (const p of this.players) {
+          const mp = mg.mp[p.id];
+          if (mp) md = Math.min(md, Math.hypot(mp.x - x, mp.y - y));
+        }
+        return md;
+      };
+      let best = null, bestScore = -1;
+      const a0 = this.rng() * Math.PI * 2; // 走査の開始角（毎回ずらして偏りをなくす）
+      const radii = [maxR, maxR * 0.88, maxR * 0.74, maxR * 0.55, maxR * 0.35, 0];
+      let found = null;
+      // 条件を満たす角度の範囲はとても狭い（開始直後は対角の±1.3°ほど）ので、角度は0.5°刻みで走査する
+      for (const r of radii) {
+        for (let k = 0; k < 720 && !found; k++) {
+          const a = a0 + (k / 720) * Math.PI * 2;
+          const x = Math.cos(a) * r, y = Math.sin(a) * r;
+          const md = minDistToPlayers(x, y);
+          if (md > bestScore) { bestScore = md; best = { x, y }; }
+          if (md >= RULES.BLADE_SPAWN_DIST) found = best;
+        }
+        if (found) break;
+      }
+      const spot = found || best;
+      const va = this.rng() * Math.PI * 2;
+      return {
+        x: spot.x, y: spot.y,
+        vx: Math.cos(va) * RULES.BLADE_SPEED, vy: Math.sin(va) * RULES.BLADE_SPEED,
+        warnUntil: 0,
+      };
+    }
+
     // Bot の移動方向：刃から逃げつつ、端に寄りすぎたら中心へ戻る
     mgBotDirBlade(mg, p, mp) {
       let dx = 0, dy = 0;
@@ -1508,6 +1717,15 @@
       const mg = this.mg;
       const Rr = RULES.BOMB_ARENA_R, pr = RULES.BOMB_PLAYER_R;
       const elapsed = (this.now - mg.playStartedAt) / 1000;
+      // 25秒経過で3個目の刃を追加する（出現位置は全員から離し、1秒は予告表示）
+      if (!mg.bladeAdded && elapsed * 1000 >= RULES.BLADE_ADD_MS && mg.blades.length < RULES.BLADE_COUNT) {
+        mg.bladeAdded = true;
+        const b = this.mgBladeSpawn(mg);
+        b.warnUntil = this.now + RULES.BLADE_ADD_WARN_MS;
+        mg.blades.push(b);
+        this.ev({ type: 'mg_blade_add', game: 'blade', text: '刃が増えた！' });
+        this.emitState();
+      }
       // 移動（ボムパスと同じ直接移動）
       for (const p of this.players) {
         const mp = mg.mp[p.id];
@@ -1549,12 +1767,13 @@
         b.vx *= targetSpeed / sp;
         b.vy *= targetSpeed / sp;
       }
-      // 刃との接触で脱落
+      // 刃との接触で脱落（予告フェーズ中の刃は接触判定なし）
       let fell = false;
       for (const p of this.players) {
         const mp = mg.mp[p.id];
         if (!mp.alive) continue;
         for (const b of mg.blades) {
+          if (this.now < (b.warnUntil || 0)) continue; // 予告中はすり抜ける
           if (Math.hypot(mp.x - b.x, mp.y - b.y) < RULES.BLADE_R + pr * 0.9) {
             mp.alive = false;
             mg.eliminations.push(p.id);
@@ -1661,7 +1880,7 @@
   return {
     TITLE, VERSION, MAX_PLAYERS, MIN_PLAYERS, NAME_MAX, ROOM_CODE_LENGTH,
     RULES, BOT_LEVELS, COLORS, HATS, MODES, BOT_NAMES,
-    BOARD, BOARD_COLS, BOARD_ROWS, BOARD_SIZE, TILE_INFO, EVENTS, MINIGAMES,
+    BOARD, BOARD_COLS, BOARD_ROWS, BOARD_SIZE, OUTER_SIZE, BRANCH_TILES, nextCandidates, TILE_INFO, EVENTS, MINIGAMES,
     ITEMS, itemInfo, MG_COLORS, mgColorIndexAt,
     isColor, isHat, isMode, sanitizeName, colorHex, shuffle,
     GameEngine,

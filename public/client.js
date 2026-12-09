@@ -1174,6 +1174,12 @@
         { label: '🏆 交換する', act: { kind: 'trophy', buy: true }, primary: true },
         { label: 'やめておく', act: { kind: 'trophy', buy: false } },
       ];
+    } else if (pr.kind === 'branch') {
+      // 分岐マスでの進路選択（ステップ8）。先頭の候補が既定（時間切れでも先頭が選ばれる）
+      title = `${p.name} の番：分かれ道！どっちへ進む？`;
+      (pr.options.choices || []).forEach((c, i) => {
+        buttons.push({ label: `➡ ${c.label}`, act: { kind: 'branch', to: c.to }, primary: i === 0 });
+      });
     }
     textEl.appendChild(document.createTextNode(title));
     textEl.appendChild(el('small', '', KEY_HINT[owner]));
