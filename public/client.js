@@ -596,6 +596,50 @@
     $('#bot-fill').checked = r.settings.fillBots;
     $('#bot-fill').disabled = !isHost;
 
+    // --- ホスト（ゲームマスター）設定（ステップ7） ---
+    // 参加者にも内容が見えるように表示し、操作だけホストに限定する
+    const gs = Object.assign(
+      { rounds: 15, trophies: 3, startCoins: 10, botLevel: 'normal', bonus: true, miniGames: 5, mgEnabled: PQ.MINIGAMES.map((m) => m.id) },
+      r.settings || {}
+    );
+    $$('#host-settings .chip-row').forEach((row) => {
+      const key = row.dataset.set;
+      row.querySelectorAll('button').forEach((b) => {
+        const v = key === 'botLevel' ? b.dataset.val : Number(b.dataset.val);
+        b.classList.toggle('sel', gs[key] === v);
+        b.disabled = !isHost;
+      });
+    });
+    const bonusEl = $('#set-bonus');
+    bonusEl.checked = !!gs.bonus;
+    bonusEl.disabled = !isHost;
+    const mgList = $('#mg-set-list');
+    mgList.textContent = '';
+    for (const mg of PQ.MINIGAMES) {
+      const label = el('label', 'mg-set-item');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = gs.mgEnabled.includes(mg.id);
+      cb.disabled = !isHost;
+      cb.onchange = () => {
+        const checked = Array.from(mgList.querySelectorAll('input:checked')).map((x) => x.dataset.mgid);
+        if (!checked.length) {
+          // 最低1つは有効にする（サーバー側でも弾くが、画面上でも戻す）
+          cb.checked = true;
+          Sfx.error();
+          toast('ミニゲームは最低1つ選んでね');
+          return;
+        }
+        Sfx.click();
+        send({ t: 'settings', mgEnabled: checked });
+      };
+      cb.dataset.mgid = mg.id;
+      label.appendChild(cb);
+      label.appendChild(document.createTextNode(mg.name));
+      mgList.appendChild(label);
+    }
+    $('#settings-note').textContent = isHost ? 'ホストが変更できます' : '設定はホストが決めます（内容は全員に見えます）';
+
     // --- スタートボタン ---
     const total = r.settings.fillBots ? PQ.MAX_PLAYERS : r.players.length;
     let hint = '';
@@ -678,19 +722,40 @@
         if (s === 'any' || s === slot) sendAct(this.realPid(key), { kind: 'mg_input', tap: true });
       }
     },
+    // 方向を「1回押した」として送る（やじるしラッシュ用）
+    dirPress(slot, dx, dy) {
+      for (const [key, s] of Object.entries(S.controls)) {
+        if (s === 'any' || s === slot) sendAct(this.realPid(key), { kind: 'mg_input', dx, dy });
+      }
+    },
   };
 
-  // 移動入力の定期送信（ボムパス用。押していないときも止まるよう 0 を送り続ける）
+  // 移動入力の定期送信（ステップ7で120ms→50msに短縮し、動きの追従を滑らかにする。
+  // 押していないときも止まるよう 0 を送り続ける。サーバーの40msg/秒制限には収まる）
   setInterval(() => {
-    if (!MgInput.active() || !['bomb', 'ice', 'color'].includes(G.st.mg.id)) return;
+    if (!MgInput.active() || !['bomb', 'ice', 'color', 'blade'].includes(G.st.mg.id)) return;
     for (const [key, slot] of Object.entries(S.controls)) {
       const d = MgInput.dirFor(slot);
       sendAct(MgInput.realPid(key), { kind: 'mg_input', dx: d.dx, dy: d.dy });
     }
-  }, 120);
+  }, 50);
 
   const MG_MOVE_CODES = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  // やじるしラッシュ用：キーと「担当・方向」の対応（P1=WASD／P2=矢印）
+  const MG_ARROW_KEYS = {
+    KeyW: ['p1', 0, -1], KeyS: ['p1', 0, 1], KeyA: ['p1', -1, 0], KeyD: ['p1', 1, 0],
+    ArrowUp: ['p2', 0, -1], ArrowDown: ['p2', 0, 1], ArrowLeft: ['p2', -1, 0], ArrowRight: ['p2', 1, 0],
+  };
   function mgKeyDown(e) {
+    // やじるしラッシュでは方向キーを「押した方向」として1回ずつ送る（押しっぱなしの連続送信はしない）
+    if (MgInput.active() && G.st.mg.id === 'arrow' && MG_ARROW_KEYS[e.code]) {
+      e.preventDefault();
+      if (!e.repeat) {
+        const [slot, dx, dy] = MG_ARROW_KEYS[e.code];
+        MgInput.dirPress(slot, dx, dy);
+      }
+      return;
+    }
     if (MG_MOVE_CODES.includes(e.code)) {
       MgInput.keys.add(e.code);
       if (MgInput.active()) e.preventDefault();
@@ -898,9 +963,28 @@
       timeText = mg.stage === 'fall' ? '床が落ちる…！' : `ラウンド${mg.round}：${c ? c.name : ''} の床へ！ あと ${sec} 秒`;
     }
     else if (mg.id === 'stop') timeText = '真ん中でボタンを押して止めよう！';
+    else if (mg.id === 'arrow') timeText = `のこり ${sec} 秒　表示どおりに方向を入力！`;
+    else if (mg.id === 'blade') timeText = `のこり ${sec} 秒　刃に当たらないように逃げろ！`;
     $('#mg-hud-time').textContent = timeText;
     // タッチボタンの表示名はゲームごとに変える（stop では「止める！」）
     $('#mg-act-btn').textContent = mg.id === 'stop' ? '止める！' : '連打！';
+    // やじるしラッシュ：自分（操作対象）のシーケンスと進み具合を表示する
+    const extra = $('#mg-hud-extra');
+    extra.textContent = '';
+    if (mg.id === 'arrow') {
+      for (const mp of mg.players) {
+        if (!(mp.id in S.controls) || !mp.seq) continue;
+        const p = getPlayer(mp.id);
+        const line = el('div', 'mg-seq-line');
+        line.appendChild(el('span', 'mg-seq-name', `${p ? p.name : ''}：`));
+        const glyph = { up: '↑', down: '↓', left: '←', right: '→' };
+        mp.seq.forEach((d, i) => {
+          const s = el('span', 'mg-seq-arrow' + (i < mp.seqIdx ? ' done' : i === mp.seqIdx ? ' now' : ''), glyph[d] || '?');
+          line.appendChild(s);
+        });
+        extra.appendChild(line);
+      }
+    }
     const list = $('#mg-hud-list');
     list.textContent = '';
     const rows = mg.players.slice();
@@ -912,6 +996,7 @@
       row.appendChild(el('span', 'mg-hud-name', p.name));
       let val;
       if (mg.id === 'dig') val = `深さ ${mp.depth}`;
+      else if (mg.id === 'arrow') val = `${mp.done}本クリア`;
       else if (mg.id === 'stop') val = mp.flag ? `止めた（${mp.value > 0 ? '+' : ''}${mp.value}）` : 'まだ止めていない';
       else if (mg.id === 'color') {
         const c = PQ.MG_COLORS[mp.value];
@@ -964,6 +1049,18 @@
         break;
       case 'item_dice2':
         Sfx.itemGet();
+        setMsg(e.text);
+        break;
+      case 'item_rocket':
+        Sfx.start();
+        setMsg(e.text);
+        break;
+      case 'item_swap':
+        Sfx.event();
+        setMsg(e.text);
+        break;
+      case 'order':
+        // 手番順の決定（ミニゲーム順位／シャッフル）のお知らせ
         setMsg(e.text);
         break;
       case 'mg_intro':
@@ -1163,6 +1260,8 @@
         color: '操作：WASD／矢印キーで移動（スマホは画面のボタン）',
         dig: '操作：F／K／スペースを連打（スマホは連打ボタン）',
         stop: '操作：F／K／スペースを1回押す（スマホは「止める！」ボタン）',
+        arrow: '操作：WASD／矢印キーで方向を入力（スマホは画面の方向ボタン）。間違えると最初から！',
+        blade: '操作：WASD／矢印キーで移動（スマホは画面のボタン）。刃に触れたら脱落！',
       };
       card.appendChild(el('div', 'sub', howto[gid] || ''));
     }
@@ -1195,6 +1294,10 @@
       else row.appendChild(el('div', 'rank-val', r.rank === 1 ? '1勝！' : ''));
       card.appendChild(row);
     }
+    // ボードモードでは「次のラウンドの手番順はこの順位どおり」と知らせる（ステップ7）
+    if (G.st && G.st.mode === 'board') {
+      card.appendChild(el('div', 'sub', '次のラウンドは、この順位の順番で手番が進みます'));
+    }
     // ミニモードでは結果の下に現在の総合順位も出す（直後に届く state で最新化される。ステップ6）
     if (G.st && G.st.mode === 'mini') {
       const box = el('div', '');
@@ -1222,6 +1325,20 @@
     card.appendChild(el('div', 'sub', m.mode === 'board'
       ? '順位は トロフィー → コイン → ミニゲーム勝利数 の順で決まります'
       : '順位は 勝利数 → ポイント（順位点） → コイン の順で決まります'));
+    // ===== ボーナス表彰コーナー（ステップ7・ボードモード） =====
+    if (m.mode === 'board' && m.awards && m.awards.length) {
+      card.appendChild(el('div', 'sub', '🏆 ボーナス表彰（受賞者はトロフィー+1）'));
+      const byId = {};
+      for (const r of m.ranking) byId[r.id] = r;
+      for (const a of m.awards) {
+        const row = el('div', 'rank-row award-row');
+        row.appendChild(el('div', 'rank-no', a.icon));
+        const names = a.winners.map((id) => (byId[id] ? byId[id].name : '')).filter(Boolean).join('・');
+        row.appendChild(el('div', 'rank-name', `${a.name}：${names}`));
+        row.appendChild(el('div', 'rank-val', `${a.value}${a.unit}`));
+        card.appendChild(row);
+      }
+    }
     for (const r of m.ranking) {
       const row = el('div', 'rank-row' + (r.rank === 1 ? ' first' : ''));
       row.appendChild(el('div', 'rank-no', `${r.rank}位`));
@@ -1229,7 +1346,7 @@
       row.appendChild(el('div', 'rank-name', r.name + (r.bot ? '（Bot）' : '')));
       if (m.mode === 'board') {
         row.appendChild(el('div', 'rank-val', `トロフィー${r.trophies}　コイン${r.coins}`));
-        row.appendChild(el('div', 'rank-stats', `ミニゲーム ${r.mgWins}勝`));
+        row.appendChild(el('div', 'rank-stats', `ミニゲーム ${r.mgWins}勝${r.bonus ? `　表彰+${r.bonus}` : ''}`));
       } else {
         // ミニモードの内訳：勝利数・ポイント・コインをすべて出す
         row.appendChild(el('div', 'rank-val', `${r.mgWins}勝`));
@@ -1374,6 +1491,20 @@
       b.onclick = () => { Sfx.click(); send({ t: 'settings', mode: b.dataset.mode }); };
     });
     $('#bot-fill').onchange = (e) => { Sfx.click(); send({ t: 'settings', fillBots: e.target.checked }); };
+
+    // ホスト設定のチップとトグル（ステップ7）
+    $$('#host-settings .chip-row').forEach((row) => {
+      const key = row.dataset.set;
+      row.querySelectorAll('button').forEach((b) => {
+        b.onclick = () => {
+          Sfx.click();
+          const patch = {};
+          patch[key] = key === 'botLevel' ? b.dataset.val : Number(b.dataset.val);
+          send(Object.assign({ t: 'settings' }, patch));
+        };
+      });
+    });
+    $('#set-bonus').onchange = (e) => { Sfx.click(); send({ t: 'settings', bonus: e.target.checked }); };
     $('#btn-start').onclick = () => send({ t: 'start' });
 
     // ゲーム画面
@@ -1389,7 +1520,13 @@
     // ミニゲーム用タッチ操作（方向ボタン＋連打ボタン）
     $$('.mg-dir').forEach((b) => {
       const dx = Number(b.dataset.dx), dy = Number(b.dataset.dy);
-      const on = (e) => { e.preventDefault(); MgInput.touchDir = { dx, dy }; b.classList.add('on'); };
+      const on = (e) => {
+        e.preventDefault();
+        MgInput.touchDir = { dx, dy };
+        b.classList.add('on');
+        // やじるしラッシュでは、方向ボタンを「押した方向」として1回送る
+        if (MgInput.active() && G.st.mg.id === 'arrow') MgInput.dirPress('any', dx, dy);
+      };
       const off = () => {
         if (MgInput.touchDir.dx === dx && MgInput.touchDir.dy === dy) MgInput.touchDir = { dx: 0, dy: 0 };
         b.classList.remove('on');

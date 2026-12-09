@@ -13,7 +13,7 @@
 
   // ===== 基本設定（タイトルはここを変えれば全体に反映される） =====
   const TITLE = 'Party Quest';
-  const VERSION = '0.6.0';
+  const VERSION = '0.7.0';
 
   const MAX_PLAYERS = 4;
   const MIN_PLAYERS = 2;
@@ -43,7 +43,7 @@
     BOT_ITEM_RATE: 0.5,     // Bot が手番にアイテムを使う確率
     // ===== ミニゲーム（ステップ4） =====
     MG_COUNTDOWN_MS: 3000,  // ミニゲーム説明＋カウントダウンの時間
-    MG_SYNC_MS: 150,        // ミニゲーム中に state を送る間隔
+    MG_SYNC_MS: 100,        // ミニゲーム中に state を送る間隔（ステップ7で150→100に短縮し、カクつきを減らす）
     BOMB_ARENA_R: 3.0,      // ボムパスのアリーナ半径（3Dの円盤と合わせる）
     BOMB_PLAYER_R: 0.34,    // キャラ同士の当たり判定の半径
     BOMB_SPEED: 2.7,        // ボムパスの移動速度（単位/秒）
@@ -62,6 +62,24 @@
     STOP_MS: 10000,         // タイミングストップの制限時間
     STOP_ZONE: 0.18,        // タイミングストップの「ど真ん中」ゾーン（針位置 -1〜1 に対する半幅）
     BOT_SHOP_RATE: 0.6,     // Bot がショップで買う確率
+    // ===== ミニゲーム（ステップ7で追加） =====
+    ARROW_MS: 60000,        // やじるしラッシュの制限時間
+    ARROW_SEQ_START: 3,     // 最初のシーケンスの長さ（クリアするたびに+1、上限あり）
+    ARROW_SEQ_MAX: 8,       // シーケンスの最大長
+    BLADE_MS: 90000,        // かいてんブレードの制限時間（安全装置）
+    BLADE_COUNT: 3,         // 刃の数
+    BLADE_R: 0.42,          // 刃の半径
+    BLADE_SPEED: 2.2,       // 刃の最初の速さ（単位/秒。時間で加速）
+    BLADE_SPEED_MAX: 4.4,   // 刃の最高速度
+    ROCKET_STEPS: 5,        // ロケットで進むマス数
+  };
+
+  // ===== Bot の難易度（ホスト設定で選ぶ。ステップ7） =====
+  // skill: ミニゲームの腕前（速度・精度の倍率の範囲）／itemRate・shopRate: ボードでの判断／tap: 発掘の連打速度（回/秒）／stopErr: タイミングストップの狙いのばらつき
+  const BOT_LEVELS = {
+    easy:   { name: 'よわい', skill: [0.55, 0.85], itemRate: 0.25, shopRate: 0.35, tap: [3, 6],  stopErr: 1.6 },
+    normal: { name: 'ふつう', skill: [0.78, 1.13], itemRate: 0.5,  shopRate: 0.6,  tap: [5, 11], stopErr: 1.0 },
+    hard:   { name: 'つよい', skill: [0.98, 1.28], itemRate: 0.75, shopRate: 0.85, tap: [8, 13], stopErr: 0.55 },
   };
 
   // ===== アイテム（ステップ3） =====
@@ -71,6 +89,8 @@
     { id: 'bomb',  name: 'ボム',           icon: '💣', price: 8, target: true,  desc: '相手1人を10コインダメージ' },
     { id: 'dice2', name: 'ダブルダイス',   icon: '🎲', price: 6, target: false, desc: '次のサイコロが2個になる' },
     { id: 'shield', name: 'シールド',      icon: '🛡️', price: 7, target: false, desc: 'グローブ／ボムを1回自動で防ぐ' },
+    { id: 'rocket', name: 'ロケット',      icon: '🚀', price: 8, target: false, desc: 'その場で5マス進む（進んだ先のマス効果も発動）' },
+    { id: 'swapitem', name: 'いれかえ',    icon: '🔄', price: 7, target: false, desc: 'ランダムな相手1人と自分の位置を交換する' },
   ];
   function itemInfo(id) { return ITEMS.find((i) => i.id === id) || null; }
 
@@ -145,9 +165,11 @@
     { id: 'color', name: 'カラーフロア', desc: 'お題の色の床に急いで移動！時間になると他の色の床が落ちる。最後まで残った人が1位' },
     { id: 'dig',   name: '連打発掘レース', desc: 'ボタンを連打して掘り進め！30秒で一番深く掘った人が1位' },
     { id: 'stop',  name: 'タイミングストップ', desc: '左右に動く針をボタン1回で止める。真ん中のゾーンの中心に一番近い人が1位。途中で針が速くなるフェイントあり！' },
+    { id: 'arrow', name: 'やじるしラッシュ', desc: '表示された矢印の並びを、同じ順番に方向入力！間違えると最初からやり直し。60秒で一番たくさんクリアした人が1位' },
+    { id: 'blade', name: 'かいてんブレード', desc: '跳ね回る刃を避け続ける生存ゲーム。刃に触れたら脱落、最後まで残った人が1位。刃はだんだん速くなる' },
   ];
-  // 実際に遊べるミニゲーム（全5種）
-  const MG_IMPLEMENTED = ['bomb', 'ice', 'color', 'dig', 'stop'];
+  // 実際に遊べるミニゲーム（全7種）
+  const MG_IMPLEMENTED = ['bomb', 'ice', 'color', 'dig', 'stop', 'arrow', 'blade'];
   // カラーフロアの4色（並びは象限の番号と対応：0=左奥 1=右奥 2=左前 3=右前）
   const MG_COLORS = [
     { id: 'red',    name: 'あか',   hex: '#ff5a5f' },
@@ -197,7 +219,7 @@
 
   /*
    * ===== ゲームエンジン =====
-   * ・時間で進む処理はすべて update(now) の中で行う（サーバーは100msごと、ローカルは50msごとに呼ぶ）
+   * ・時間で進む処理はすべて update(now) の中で行う（サーバー・ローカルとも50msごとに呼ぶ）
    * ・プレイヤーの入力は handleAction(pid, act, now) で受け取る
    * ・画面に伝えることは emit(msg) で外に出す（オンラインなら全員に配信、ローカルなら直接描画側へ）
    *
@@ -212,15 +234,30 @@
       this.mode = opts.mode === 'mini' ? 'mini' : 'board';
       this.rng = opts.rng || Math.random;
       this.emit = opts.emit || function () {};
-      this.maxRounds = opts.maxRounds || RULES.MAX_ROUNDS;
+      // ===== ホスト設定（ステップ7） =====
+      // opts.settings（ロビーでホストが決めた値）で既定値を上書きする。RULES 自体は書き換えない
+      const S = opts.settings || {};
+      this.maxRounds = S.rounds || opts.maxRounds || RULES.MAX_ROUNDS;
+      this.trophiesToWin = S.trophies || RULES.TROPHIES_TO_WIN;
+      this.startCoins = S.startCoins != null ? S.startCoins : RULES.START_COINS;
+      this.botLevel = BOT_LEVELS[S.botLevel] ? S.botLevel : 'normal';
+      this.botCfg = BOT_LEVELS[this.botLevel];
+      this.bonusAwards = S.bonus !== false; // ボーナス表彰（デフォルトON）
+      const enabled = Array.isArray(S.mgEnabled) ? MINIGAMES.map((m) => m.id).filter((id) => S.mgEnabled.includes(id)) : [];
+      this.mgList = enabled.length ? enabled : MINIGAMES.map((m) => m.id); // 有効なミニゲーム（最低1つ）
+      this.miniGames = S.miniGames || RULES.MINI_MODE_GAMES; // ミニモードの試合数
       this.players = players.map((p) => ({
         id: p.id, name: p.name, color: p.color, hat: p.hat, bot: !!p.bot,
-        pos: 0, coins: RULES.START_COINS, trophies: 0, mgWins: 0, mgPoints: 0,
+        pos: 0, coins: this.startCoins, trophies: 0, mgWins: 0, mgPoints: 0,
+        coinsEarned: 0, // 累計で獲得したコイン（ボーナス表彰「大富豪」用）
+        itemUses: 0,    // アイテムを使った回数（ボーナス表彰「アイテム使い」用）
+        bonus: 0,       // ボーナス表彰でもらったトロフィー数
         items: [], // 所持アイテム（アイテムIDの配列）
       }));
       // アイテムまわりの集計（バランス確認・テスト用）
-      this.stats = { itemUsed: { glove: 0, bomb: 0, dice2: 0 }, itemGained: 0, shopBought: 0, shieldBlocked: 0, itemTileFallback: 0,
-        mg: { realPlays: 0, stubPlays: 0, bombPlays: 0, digPlays: 0, icePlays: 0, colorPlays: 0, stopPlays: 0, bombExplosions: 0, digTotalDepth: 0, falls: 0, colorRounds: 0 } };
+      this.stats = { itemUsed: { glove: 0, bomb: 0, dice2: 0, rocket: 0, swapitem: 0 }, itemGained: 0, shopBought: 0, shieldBlocked: 0, itemTileFallback: 0,
+        mg: { realPlays: 0, stubPlays: 0, bombPlays: 0, digPlays: 0, icePlays: 0, colorPlays: 0, stopPlays: 0, arrowPlays: 0, bladePlays: 0, bombExplosions: 0, digTotalDepth: 0, falls: 0, colorRounds: 0 } };
+      this.lastMgRanking = null; // 直近のミニゲームの順位（次ラウンドの手番順に使う）
       this.mg = null;          // 進行中のミニゲーム（ステップ4の共通基盤。{ id, subphase, mp: {pid: 状態}, ... }）
       this.mgLastSync = 0;     // ミニゲーム中に state を送った最後の時刻
       this.order = shuffle(this.players.map((p) => p.id), this.rng); // 手番の順番
@@ -236,7 +273,7 @@
       this.pendingShuffle = false;
       this.lastMg = null;
       this.currentMg = null;
-      this.mgQueue = shuffle(MINIGAMES.map((m) => m.id), this.rng);
+      this.mgQueue = shuffle(this.mgList, this.rng);
       this.mgIndex = 0;
     }
 
@@ -249,7 +286,9 @@
     addCoins(p, d) {
       const before = p.coins;
       p.coins = Math.max(0, p.coins + d);
-      return p.coins - before; // 実際に増減した量
+      const actual = p.coins - before;
+      if (actual > 0) p.coinsEarned += actual; // 獲得した分だけ累計に足す（表彰用）
+      return actual; // 実際に増減した量
     }
 
     snapshot() {
@@ -263,7 +302,12 @@
         phase: this.phase,
         minigame: this.currentMg,
         mgIndex: this.mgIndex,
-        mgTotal: RULES.MINI_MODE_GAMES,
+        mgTotal: this.miniGames,
+        // ホスト設定の控え（クライアントの表示用）
+        settings: {
+          rounds: this.maxRounds, trophiesToWin: this.trophiesToWin, startCoins: this.startCoins,
+          botLevel: this.botLevel, bonus: this.bonusAwards, mgEnabled: this.mgList.slice(), miniGames: this.miniGames,
+        },
         prompt: pr ? { pid: pr.pid, kind: pr.kind, options: pr.options, timeLeft: Math.max(0, pr.deadline - this.now) } : null,
         mg: this.mgSnapshot(), // ミニゲーム中だけ中身が入る（それ以外は null）
         // 所持アイテムも含める（items は配列ごとコピーして、参照共有で書き換わらないようにする）
@@ -280,7 +324,7 @@
         this.emitState();
         this.schedule(2200, () => this.beginTurn());
       } else {
-        this.ev({ type: 'intro', text: `ミニゲーム${RULES.MINI_MODE_GAMES}連戦！勝ち数で順位が決まります` });
+        this.ev({ type: 'intro', text: `ミニゲーム${this.miniGames}連戦！勝ち数で順位が決まります` });
         this.emitState();
         this.schedule(2200, () => this.startMinigame());
       }
@@ -344,7 +388,7 @@
           if (timeout) return { kind: 'roll' };
           // Bot は持っている「使えるアイテム」をたまに使う
           const usable = (pr.options && pr.options.items) || [];
-          if (usable.length && this.rng() < RULES.BOT_ITEM_RATE) return { kind: 'roll', use: pick(this.rng, usable) };
+          if (usable.length && this.rng() < this.botCfg.itemRate) return { kind: 'roll', use: pick(this.rng, usable) };
           return { kind: 'roll' };
         }
         case 'target': {
@@ -361,7 +405,7 @@
           if (timeout) return { kind: 'shop', buy: null };
           const p = this.getP(pr.pid);
           const cand = ITEMS.filter((i) => p.coins >= i.price && p.items.length < RULES.ITEM_LIMIT);
-          if (cand.length && this.rng() < RULES.BOT_SHOP_RATE) return { kind: 'shop', buy: pick(this.rng, cand).id };
+          if (cand.length && this.rng() < this.botCfg.shopRate) return { kind: 'shop', buy: pick(this.rng, cand).id };
           return { kind: 'shop', buy: null };
         }
         case 'trophy': return { kind: 'trophy', buy: true };
@@ -407,9 +451,37 @@
         if (info.id === 'dice2') {
           this.consumeItem(p, 'dice2');
           this.stats.itemUsed.dice2++;
+          p.itemUses++;
           this.ev({ type: 'item_dice2', pid: p.id, item: 'dice2', text: `${p.name} はダブルダイスを使った！サイコロ2個！` });
           this.emitState();
           this.doRoll(p, 2);
+          return;
+        }
+        if (info.id === 'rocket') {
+          // ロケット：サイコロの代わりに5マス進む（トロフィー通過・到着マスの効果も通常どおり）
+          this.consumeItem(p, 'rocket');
+          this.stats.itemUsed.rocket++;
+          p.itemUses++;
+          this.ev({ type: 'item_rocket', pid: p.id, item: 'rocket', text: `${p.name} はロケットで ${RULES.ROCKET_STEPS}マス進む！` });
+          this.emitState();
+          this.move = { pid: p.id, remain: RULES.ROCKET_STEPS };
+          this.continueMove();
+          return;
+        }
+        if (info.id === 'swapitem') {
+          // いれかえ：ランダムな相手1人と位置を交換する（対象選択は不要）。そのあと通常どおりサイコロへ
+          this.consumeItem(p, 'swapitem');
+          this.stats.itemUsed.swapitem++;
+          p.itemUses++;
+          const q = pick(this.rng, this.players.filter((x) => x.id !== p.id));
+          const t = p.pos; p.pos = q.pos; q.pos = t;
+          this.ev({
+            type: 'item_swap', pid: p.id, target: q.id, item: 'swapitem',
+            snap: [{ pid: p.id, pos: p.pos }, { pid: q.id, pos: q.pos }],
+            text: `${p.name} は「いれかえ」を使った！${q.name} と位置が入れ替わった！`,
+          });
+          this.emitState();
+          this.setPrompt(p.id, 'roll', {});
           return;
         }
         if (info.target) {
@@ -443,6 +515,7 @@
     applyAttack(atk, def, itemId) {
       const info = itemInfo(itemId);
       this.stats.itemUsed[itemId] = (this.stats.itemUsed[itemId] || 0) + 1;
+      atk.itemUses++;
       if (this.hasItem(def, 'shield')) {
         this.consumeItem(def, 'shield');
         this.stats.shieldBlocked++;
@@ -466,7 +539,9 @@
         this.ev({
           type: 'item_bomb', pid: atk.id, target: def.id, item: 'bomb',
           deltas: [{ pid: def.id, d }],
-          text: `${atk.name} のボムが爆発！${def.name} は ${d}コイン…`,
+          text: d < 0
+            ? `${atk.name} のボムが爆発！${def.name} は ${-d} コイン失った！`
+            : `${atk.name} のボムが爆発！でも ${def.name} はコインを持っていなかった`,
         });
       }
     }
@@ -506,7 +581,11 @@
       for (let i = 0; i < n; i++) values.push(randInt(this.rng, 1, 6));
       const v = values.reduce((a, b) => a + b, 0);
       this.phase = 'dice';
-      this.ev({ type: 'dice', pid: p.id, values, total: v, text: `${p.name} は ${values.join(' と ')} で ${v} を出した！` });
+      // 文言：1個のときは数字を重ねない（「5 で 5 を出した」にならないように）
+      const diceText = n === 1
+        ? `${p.name} はサイコロで ${v} を出した！`
+        : `${p.name} は ${values.join(' と ')} で合計 ${v} を出した！`;
+      this.ev({ type: 'dice', pid: p.id, values, total: v, text: diceText });
       this.emitState();
       this.schedule(RULES.DICE_MS, () => {
         this.move = { pid: p.id, remain: v };
@@ -556,7 +635,10 @@
         }
         case 'minus': {
           const d = this.addCoins(p, -RULES.TILE_COIN);
-          this.ev(Object.assign(base, { deltas: [{ pid: p.id, d }], text: `${p.name}：トゲトゲ！コイン ${d}` }));
+          this.ev(Object.assign(base, {
+            deltas: [{ pid: p.id, d }],
+            text: d < 0 ? `${p.name}：トゲトゲ！コインが ${-d} 枚減った…` : `${p.name}：トゲトゲ！でもコインは減らなかった`,
+          }));
           break;
         }
         case 'item': {
@@ -600,7 +682,7 @@
         p.coins -= cost;
         p.trophies++;
         this.ev({ type: 'trophy', pid: p.id, deltas: [{ pid: p.id, d: -cost }], text: `${p.name} がトロフィーを手に入れた！（${p.trophies}個目）` });
-        if (p.trophies >= RULES.TROPHIES_TO_WIN) {
+        if (p.trophies >= this.trophiesToWin) {
           // トロフィー規定数で即勝利
           this.move = null;
           this.phase = 'tile';
@@ -674,7 +756,9 @@
       if (this.mode === 'mini') {
         gid = this.mgQueue[this.mgIndex % this.mgQueue.length];
       } else {
-        gid = pick(this.rng, MINIGAMES.filter((m) => m.id !== this.lastMg)).id;
+        // 有効なミニゲームの中から、前回と違うものを選ぶ（1種しか有効でない場合はそれを繰り返す）
+        const cand = this.mgList.filter((id) => id !== this.lastMg);
+        gid = pick(this.rng, cand.length ? cand : this.mgList);
       }
       this.lastMg = gid;
       this.currentMg = gid;
@@ -719,6 +803,7 @@
         radius: mg.arenaR != null ? r2(mg.arenaR) : null, // 氷盤の現在の半径
         needle: mg.needlePos != null ? r2(mg.needlePos) : null, // タイミングストップの針位置（-1〜1）
         zone: mg.id === 'stop' ? RULES.STOP_ZONE : null, // タイミングストップの中心ゾーン半幅
+        blades: mg.blades ? mg.blades.map((b) => ({ x: r2(b.x), y: r2(b.y) })) : null, // かいてんブレードの刃の位置
         players: this.players.map((p) => {
           const mp = mg.mp[p.id];
           return {
@@ -728,6 +813,10 @@
             alive: mp ? mp.alive : true,
             depth: mp ? mp.depth : 0,
             hasBomb: mg.holder === p.id,
+            // やじるしラッシュ用：その人の現在のシーケンス・進み具合・クリア本数
+            seq: mg.id === 'arrow' && mp ? mp.seq.slice() : null,
+            seqIdx: mp ? (mp.seqIdx || 0) : 0,
+            done: mp ? (mp.seqDone || 0) : 0,
             // 汎用：stop=止めた針位置 / color=今いる床の色番号 / ice=中心からの距離。それ以外は null
             value: !mp ? null
               : mg.id === 'stop' ? (mp.stopped ? r2(mp.stopPos) : null)
@@ -757,10 +846,11 @@
           vx: 0, vy: 0,                               // 氷盤用（速度。氷は慣性で滑る）
           alive: true, depth: 0, reachedAt: 0,        // 発掘用（深さと到達時刻）
           input: { dx: 0, dy: 0 },
-          skill: 0.78 + this.rng() * 0.35,            // Bot の腕前（速度倍率）
-          tapRate: 5 + this.rng() * 6, tapAcc: 0, taps: [], // Bot の連打速度と人間の連打記録
+          skill: this.botCfg.skill[0] + this.rng() * (this.botCfg.skill[1] - this.botCfg.skill[0]), // Bot の腕前（難易度で変わる）
+          tapRate: this.botCfg.tap[0] + this.rng() * (this.botCfg.tap[1] - this.botCfg.tap[0]), tapAcc: 0, taps: [], // Bot の連打速度と人間の連打記録
           stopped: false, stopPos: 0, stopAt: 0, desired: 0, // タイミングストップ用
           intent: null, intentRound: 0,               // カラーフロアの Bot の移動先
+          seq: null, seqIdx: 0, seqDone: 0, dist: 0, lastAt: 0, nextPressAt: 0, // やじるしラッシュ用
         };
       });
       if (gid === 'bomb') {
@@ -788,10 +878,35 @@
         mg.needlePos = -1;
         mg.endsAt = mg.playAt;
         this.stats.mg.stopPlays++;
-        // Bot が狙う位置（中心寄りだが誤差がある）
+        // Bot が狙う位置（中心寄りだが誤差がある。誤差の大きさは難易度で変わる）
         for (const p of this.players) {
           const mp = mg.mp[p.id];
-          mp.desired = Math.max(-1, Math.min(1, ((this.rng() + this.rng() + this.rng()) / 3 * 2 - 1) * (0.75 - (mp.skill - 0.78) * 0.9)));
+          mp.desired = Math.max(-1, Math.min(1, ((this.rng() + this.rng() + this.rng()) / 3 * 2 - 1) * 0.6 * this.botCfg.stopErr));
+        }
+      } else if (gid === 'arrow') {
+        mg.endsAt = mg.playAt;
+        this.stats.mg.arrowPlays++;
+        // 全員に最初のシーケンスを配る
+        for (const p of this.players) {
+          const mp = mg.mp[p.id];
+          mp.seq = this.mgArrowNewSeq(RULES.ARROW_SEQ_START);
+          mp.seqIdx = 0;
+          mp.seqDone = 0;
+          mp.dist = 0;
+          mp.nextPressAt = 0;
+        }
+      } else if (gid === 'blade') {
+        mg.endsAt = mg.playAt;
+        this.stats.mg.bladePlays++;
+        // 跳ね回る刃を用意する（位置と向きはランダム）
+        mg.blades = [];
+        for (let i = 0; i < RULES.BLADE_COUNT; i++) {
+          const a = this.rng() * Math.PI * 2;
+          const va = this.rng() * Math.PI * 2;
+          mg.blades.push({
+            x: Math.cos(a) * 1.4, y: Math.sin(a) * 1.4,
+            vx: Math.cos(va) * RULES.BLADE_SPEED, vy: Math.sin(va) * RULES.BLADE_SPEED,
+          });
         }
       }
       this.stats.mg.realPlays++;
@@ -824,6 +939,12 @@
         mg.needleSpeed = 1.5; // 針位置 -1〜1 を毎秒1.5進む
         mg.feintAt = this.now + randInt(this.rng, 2500, 4500); // フェイント（加速）の時刻
         mg.feintDone = false;
+      } else if (mg.id === 'arrow') {
+        mg.endsAt = this.now + RULES.ARROW_MS;
+        for (const p of this.players) mg.mp[p.id].nextPressAt = this.now + 400 + this.rng() * 600;
+      } else if (mg.id === 'blade') {
+        mg.hardEndsAt = this.now + RULES.BLADE_MS; // 安全装置：制限時間で必ず終わる
+        mg.endsAt = mg.hardEndsAt;
       }
       this.ev({ type: 'mg_start', game: mg.id, text: 'スタート！' });
       this.emitState();
@@ -840,6 +961,8 @@
         else if (mg.id === 'ice') this.mgIceStep(dt);
         else if (mg.id === 'color') this.mgColorStep(dt);
         else if (mg.id === 'stop') this.mgStopStep(dt);
+        else if (mg.id === 'arrow') this.mgArrowStep(dt);
+        else if (mg.id === 'blade') this.mgBladeStep(dt);
       }
       if (now - this.mgLastSync >= RULES.MG_SYNC_MS) {
         this.mgLastSync = now;
@@ -855,7 +978,7 @@
       if (!p || p.bot) return false; // Bot（切断で Bot 化した席を含む）の入力は受け付けない
       const mp = mg.mp[pid];
       if (!mp) return false;
-      if (mg.id === 'bomb' || mg.id === 'ice' || mg.id === 'color') {
+      if (mg.id === 'bomb' || mg.id === 'ice' || mg.id === 'color' || mg.id === 'blade') {
         if (!mp.alive) return false;
         if (act.tap) return true; // 移動系では tap は使わない（受け取るだけ）
         let dx = Number(act.dx) || 0;
@@ -864,6 +987,13 @@
         if (l > 1) { dx /= l; dy /= l; }
         mp.input = { dx, dy };
         return true;
+      }
+      if (mg.id === 'arrow') {
+        // 方向入力を「押した方向」として解釈する（移動の保存はしない）
+        const dx = Number(act.dx) || 0, dy = Number(act.dy) || 0;
+        if (!dx && !dy) return true;
+        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        return this.mgArrowPress(pid, dir);
       }
       if (mg.id === 'dig') {
         if (act.tap) return this.mgDigTap(pid, false);
@@ -1296,8 +1426,161 @@
       this.mgFinish(rankIds);
     }
 
+    // --- やじるしラッシュ（ステップ7） ---
+    mgArrowNewSeq(len) {
+      const dirs = ['up', 'down', 'left', 'right'];
+      const seq = [];
+      for (let i = 0; i < len; i++) seq.push(dirs[randInt(this.rng, 0, 3)]);
+      return seq;
+    }
+
+    // 方向を1つ入力する。正解で進み、間違えるとそのシーケンスは最初から
+    mgArrowPress(pid, dir) {
+      const mg = this.mg;
+      if (!mg || mg.id !== 'arrow' || mg.subphase !== 'play') return false;
+      const mp = mg.mp[pid];
+      if (!mp || !mp.seq) return false;
+      if (dir === mp.seq[mp.seqIdx]) {
+        mp.seqIdx++;
+        mp.dist++; // 進んだ距離（正解した入力の総数）
+        mp.lastAt = this.now;
+        if (mp.seqIdx >= mp.seq.length) {
+          mp.seqDone++;
+          mp.seq = this.mgArrowNewSeq(Math.min(RULES.ARROW_SEQ_MAX, RULES.ARROW_SEQ_START + mp.seqDone));
+          mp.seqIdx = 0;
+          this.ev({ type: 'mg_seq_done', game: 'arrow', pid, count: mp.seqDone }); // 演出専用（text なし）
+        }
+      } else {
+        mp.seqIdx = 0; // 間違えたら最初から
+        this.ev({ type: 'mg_seq_miss', game: 'arrow', pid }); // 演出専用（text なし）
+      }
+      this.emitState();
+      return true;
+    }
+
+    mgArrowStep(dt) {
+      const mg = this.mg;
+      // Bot は一定間隔で方向を押す（たまに間違える。間隔とミス率は腕前で変わる）
+      for (const p of this.players) {
+        if (!p.bot) continue;
+        const mp = mg.mp[p.id];
+        if (this.now < mp.nextPressAt) continue;
+        const missRate = Math.max(0.05, Math.min(0.35, 0.42 - mp.skill * 0.28));
+        let dir = mp.seq[mp.seqIdx];
+        if (this.rng() < missRate) {
+          const others = ['up', 'down', 'left', 'right'].filter((d) => d !== dir);
+          dir = pick(this.rng, others);
+        }
+        mp.nextPressAt = this.now + (950 / mp.skill) * (0.75 + this.rng() * 0.5);
+        this.mgArrowPress(p.id, dir);
+        if (!this.mg || this.mg.subphase !== 'play') return;
+      }
+      if (this.now >= mg.endsAt) {
+        // 順位：クリア本数 → 進んだ距離（正解総数） → 最後に進んだ時刻が早い順
+        const rankIds = this.players.map((p) => p.id).sort((a, b) => {
+          const A = mg.mp[a], B = mg.mp[b];
+          if (B.seqDone !== A.seqDone) return B.seqDone - A.seqDone;
+          if (B.dist !== A.dist) return B.dist - A.dist;
+          return (A.lastAt || Infinity) - (B.lastAt || Infinity);
+        });
+        this.mgFinish(rankIds);
+      }
+    }
+
+    // --- かいてんブレード（ステップ7） ---
+    // Bot の移動方向：刃から逃げつつ、端に寄りすぎたら中心へ戻る
+    mgBotDirBlade(mg, p, mp) {
+      let dx = 0, dy = 0;
+      for (const b of mg.blades) {
+        const ddx = mp.x - b.x, ddy = mp.y - b.y;
+        const d2 = ddx * ddx + ddy * ddy + 0.04;
+        dx += ddx / d2;
+        dy += ddy / d2;
+      }
+      const d = Math.hypot(mp.x, mp.y);
+      if (d > RULES.BOMB_ARENA_R * 0.7) { dx += -mp.x * 0.8; dy += -mp.y * 0.8; }
+      dx += (this.rng() - 0.5) * 0.25;
+      dy += (this.rng() - 0.5) * 0.25;
+      return norm2(dx, dy);
+    }
+
+    mgBladeStep(dt) {
+      const mg = this.mg;
+      const Rr = RULES.BOMB_ARENA_R, pr = RULES.BOMB_PLAYER_R;
+      const elapsed = (this.now - mg.playStartedAt) / 1000;
+      // 移動（ボムパスと同じ直接移動）
+      for (const p of this.players) {
+        const mp = mg.mp[p.id];
+        if (!mp.alive) continue;
+        const inp = p.bot ? this.mgBotDirBlade(mg, p, mp) : mp.input;
+        const sp = RULES.BOMB_SPEED * (p.bot ? mp.skill : 1);
+        mp.x += inp.dx * sp * dt;
+        mp.y += inp.dy * sp * dt;
+        const d = Math.hypot(mp.x, mp.y), max = Rr - pr;
+        if (d > max) { mp.x *= max / d; mp.y *= max / d; }
+      }
+      // キャラ同士の押し出し
+      const alive = this.players.filter((p) => mg.mp[p.id].alive);
+      for (let i = 0; i < alive.length; i++) {
+        for (let j = i + 1; j < alive.length; j++) {
+          const a = mg.mp[alive[i].id], b = mg.mp[alive[j].id];
+          let dx = b.x - a.x, dy = b.y - a.y;
+          let d = Math.hypot(dx, dy);
+          if (d >= pr * 2 || d < 0.0001) continue;
+          const push = (pr * 2 - d) / 2, ux = dx / d, uy = dy / d;
+          a.x -= ux * push; a.y -= uy * push;
+          b.x += ux * push; b.y += uy * push;
+        }
+      }
+      // 刃の移動：壁で反射し、時間で少しずつ速くなる
+      const targetSpeed = Math.min(RULES.BLADE_SPEED_MAX, RULES.BLADE_SPEED + elapsed * 0.03);
+      for (const b of mg.blades) {
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        const d = Math.hypot(b.x, b.y), max = Rr - RULES.BLADE_R;
+        if (d > max && d > 0.0001) {
+          const nx = b.x / d, ny = b.y / d;
+          b.x = nx * max; b.y = ny * max;
+          const dot = b.vx * nx + b.vy * ny;
+          b.vx -= 2 * dot * nx;
+          b.vy -= 2 * dot * ny;
+        }
+        const sp = Math.hypot(b.vx, b.vy) || 1;
+        b.vx *= targetSpeed / sp;
+        b.vy *= targetSpeed / sp;
+      }
+      // 刃との接触で脱落
+      let fell = false;
+      for (const p of this.players) {
+        const mp = mg.mp[p.id];
+        if (!mp.alive) continue;
+        for (const b of mg.blades) {
+          if (Math.hypot(mp.x - b.x, mp.y - b.y) < RULES.BLADE_R + pr * 0.9) {
+            mp.alive = false;
+            mg.eliminations.push(p.id);
+            this.stats.mg.falls++;
+            fell = true;
+            this.ev({ type: 'mg_fall', game: 'blade', pid: p.id, text: `${p.name} は刃に当たった！` });
+            break;
+          }
+        }
+      }
+      const rest = this.players.filter((p) => mg.mp[p.id].alive);
+      if (rest.length <= 1) {
+        this.mgFinish(rest.map((p) => p.id).concat(mg.eliminations.slice().reverse()));
+      } else if (this.now >= mg.hardEndsAt) {
+        // 安全装置：生存者は「刃からの総距離が遠い順」
+        const distSum = (id) => mg.blades.reduce((s, b) => s + Math.hypot(mg.mp[id].x - b.x, mg.mp[id].y - b.y), 0);
+        rest.sort((a, b) => distSum(b.id) - distSum(a.id));
+        this.mgFinish(rest.map((p) => p.id).concat(mg.eliminations.slice().reverse()));
+      } else if (fell) {
+        this.emitState();
+      }
+    }
+
     // 順位（1位から順の pid 配列）を反映してコインを配る
     applyMgResult(rankIds, stub) {
+      this.lastMgRanking = rankIds.slice(); // 次ラウンドの手番順に使う（ボードモード）
       const ranking = rankIds.map((id, i) => {
         const p = this.getP(id);
         const coins = this.mode === 'board' ? (RULES.MG_REWARD[i] || 0) : 0;
@@ -1314,18 +1597,23 @@
     afterMinigame() {
       if (this.mode === 'mini') {
         this.mgIndex++;
-        if (this.mgIndex >= RULES.MINI_MODE_GAMES) return this.endGame();
+        if (this.mgIndex >= this.miniGames) return this.endGame();
         return this.startMinigame();
       }
       if (this.round >= this.maxRounds) return this.endGame();
       this.round++;
       this.turnIdx = 0;
       this.phase = 'round';
+      // ステップ7：次のラウンドの手番順は、直前のミニゲームの順位（1位から先手）で決める
+      if (this.lastMgRanking && this.lastMgRanking.length === this.players.length) {
+        this.order = this.lastMgRanking.slice();
+      }
       if (this.pendingShuffle) {
         this.pendingShuffle = false;
         this.order = shuffle(this.order, this.rng);
         this.ev({ type: 'order', text: `順番シャッフル！ ${this.order.map((id) => this.nameOf(id)).join(' → ')}` });
       } else {
+        this.ev({ type: 'order', text: `ミニゲームの順位で手番が決定！ ${this.order.map((id) => this.nameOf(id)).join(' → ')}` });
         this.ev({ type: 'round', round: this.round, text: `ラウンド ${this.round} / ${this.maxRounds}` });
       }
       this.emitState();
@@ -1338,6 +1626,23 @@
       this.phase = 'over';
       this.prompt = null;
       this.next = null;
+      // ===== ボーナス表彰（ステップ7・ボードモードのみ） =====
+      // 3部門の受賞者にトロフィー+1 を付けてから、最終順位を決める。同点なら該当者全員が受賞
+      const awards = [];
+      if (this.mode === 'board' && this.bonusAwards) {
+        const cats = [
+          { key: 'mg_king', name: 'ミニゲーム王', icon: '👑', val: (p) => p.mgWins, unit: '勝' },
+          { key: 'rich', name: '大富豪', icon: '💰', val: (p) => p.coinsEarned, unit: 'コイン獲得' },
+          { key: 'item_user', name: 'アイテム使い', icon: '🎒', val: (p) => p.itemUses, unit: '回使用' },
+        ];
+        for (const c of cats) {
+          const max = Math.max(...this.players.map(c.val));
+          if (max <= 0) continue;
+          const winners = this.players.filter((p) => c.val(p) === max);
+          for (const w of winners) { w.trophies++; w.bonus++; }
+          awards.push({ key: c.key, name: c.name, icon: c.icon, winners: winners.map((w) => w.id), value: max, unit: c.unit });
+        }
+      }
       const key = this.mode === 'board'
         ? (p) => [p.trophies, p.coins, p.mgWins]
         : (p) => [p.mgWins, p.mgPoints, p.coins];
@@ -1346,16 +1651,16 @@
       const ranking = sorted.map((p, i) => {
         if (i === 0 || cmpArrDesc(key(sorted[i - 1]), key(p)) !== 0) rank = i + 1; // 同点は同順位
         // mgPoints はステップ6で追加（ミニモード結果画面の順位内訳表示に使う。同順位判定のキーには影響しない）
-        return { id: p.id, name: p.name, color: p.color, hat: p.hat, bot: p.bot, rank, trophies: p.trophies, coins: p.coins, mgWins: p.mgWins, mgPoints: p.mgPoints };
+        return { id: p.id, name: p.name, color: p.color, hat: p.hat, bot: p.bot, rank, trophies: p.trophies, coins: p.coins, mgWins: p.mgWins, mgPoints: p.mgPoints, bonus: p.bonus, coinsEarned: p.coinsEarned, itemUses: p.itemUses };
       });
-      this.emit({ t: 'game_over', mode: this.mode, ranking });
+      this.emit({ t: 'game_over', mode: this.mode, ranking, awards });
       this.emitState();
     }
   }
 
   return {
     TITLE, VERSION, MAX_PLAYERS, MIN_PLAYERS, NAME_MAX, ROOM_CODE_LENGTH,
-    RULES, COLORS, HATS, MODES, BOT_NAMES,
+    RULES, BOT_LEVELS, COLORS, HATS, MODES, BOT_NAMES,
     BOARD, BOARD_COLS, BOARD_ROWS, BOARD_SIZE, TILE_INFO, EVENTS, MINIGAMES,
     ITEMS, itemInfo, MG_COLORS, mgColorIndexAt,
     isColor, isHat, isMode, sanitizeName, colorHex, shuffle,

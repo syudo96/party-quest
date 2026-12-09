@@ -383,7 +383,7 @@ export function createView(canvas, hooks = {}) {
   scene.background = new THREE.Color(0xc4e8f5);
 
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 100);
-  let zoom = 1;
+  let zoom = 0.82; // ステップ7：初期ズームを寄せて盤を大きく見せる（小さいほど近い）
   function applyCamera() {
     camera.position.copy(CAM_TARGET).addScaledVector(CAM_DIR, CAM_DIST * zoom);
     camera.lookAt(CAM_TARGET);
@@ -532,6 +532,27 @@ export function createView(canvas, hooks = {}) {
   bombProp.visible = false;
   scene.add(bombProp);
 
+  // かいてんブレードの刃（ステップ7）：ボムパスと同じアリーナの上で使う。位置は state.mg.blades から反映
+  const bladeGroup = new THREE.Group();
+  bladeGroup.visible = false;
+  scene.add(bladeGroup);
+  const bladeMeshes = [];
+  for (let i = 0; i < 3; i++) {
+    const bg = new THREE.Group();
+    const discMat = mat(0xd7dde6, { metalness: 0.65, roughness: 0.3 });
+    bg.add(mk(new THREE.CylinderGeometry(0.42, 0.42, 0.09, 24), discMat, 0, 0, 0));
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const tooth = mk(new THREE.BoxGeometry(0.22, 0.07, 0.13), discMat, Math.cos(a) * 0.48, 0, Math.sin(a) * 0.48);
+      tooth.rotation.y = -a;
+      bg.add(tooth);
+    }
+    bg.add(mk(new THREE.SphereGeometry(0.13, 10, 8), mat(0xe14b4b, { roughness: 0.4 }), 0, 0.09, 0));
+    bg.visible = false;
+    bladeGroup.add(bg);
+    bladeMeshes.push(bg);
+  }
+
   // ---------- 連打発掘用ステージ ----------
   const digGroup = new THREE.Group();
   digGroup.visible = false;
@@ -671,7 +692,10 @@ export function createView(canvas, hooks = {}) {
   }
   function syncStopVisuals() {
     if (!st || !st.mg) return;
-    if (stopNeedle && st.mg.needle != null) stopNeedle.position.x = st.mg.needle * STOP_HALF;
+    // 針の位置は補間済みの値があればそちらを使う（ステップ7：針の動きも滑らかに）
+    const sm = sampleMg(performance.now());
+    const needle = sm && sm.needle != null ? sm.needle : st.mg.needle;
+    if (stopNeedle && needle != null) stopNeedle.position.x = needle * STOP_HALF;
     const key = st.players.map((p) => p.id).join(',');
     if (syncStopVisuals.key !== key) {
       syncStopVisuals.key = key;
@@ -715,6 +739,70 @@ export function createView(canvas, hooks = {}) {
   let sceneKind = 'board'; // 'board' | 'mini'（仮ステージ） | 'bomb' | 'dig'
   const chars = new Map(); // pid → { root, inner, head, colorId, hat, move, placed, phase }
   const effects = [];
+
+  /* =====================================================================
+   * ミニゲームのスナップショット補間（ステップ7）
+   * state.mg は 100ms 間隔で届くので、そのまま描くとカクついて見える。
+   * 受信したスナップショットを貯め、「今より少し前（120ms）」の時刻で
+   * 前後の2点を時刻ベースで補間する（フレームレートに依存しない）。
+   * 最新のスナップショットより先の時刻は、直前の速度で少しだけ外挿する。
+   * ===================================================================== */
+  const MG_INTERP_DELAY = 120; // 補間の遅延（ms）
+  const MG_EXTRAP_MAX = 80;    // 外挿の上限（ms）
+  let mgSnaps = [];            // { t, mg } の配列（古い順）
+
+  function pushMgSnap(mg) {
+    const t = performance.now();
+    if (mgSnaps.length && mgSnaps[mgSnaps.length - 1].mg.id !== mg.id) mgSnaps = [];
+    if (mgSnaps.length && t - mgSnaps[mgSnaps.length - 1].t > 600) mgSnaps = []; // 間が空いたら貯め直す
+    mgSnaps.push({ t, mg });
+    while (mgSnaps.length > 8) mgSnaps.shift();
+  }
+
+  // a→b を係数 f で補間した mg を返す（離散的な項目は discrete＝最新の mg から取る）
+  function interpMg(a, b, f, discrete) {
+    const byId = new Map(a.players.map((p) => [p.id, p]));
+    const players = b.players.map((pb) => {
+      const pa = byId.get(pb.id) || pb;
+      return Object.assign({}, pb, {
+        x: pa.x + (pb.x - pa.x) * f,
+        y: pa.y + (pb.y - pa.y) * f,
+        depth: (pa.depth || 0) + ((pb.depth || 0) - (pa.depth || 0)) * f,
+      });
+    });
+    const out = Object.assign({}, discrete, { players });
+    if (b.blades) {
+      out.blades = b.blades.map((bb, i) => {
+        const ba = (a.blades || [])[i] || bb;
+        return { x: ba.x + (bb.x - ba.x) * f, y: ba.y + (bb.y - ba.y) * f };
+      });
+    }
+    if (a.needle != null && b.needle != null) out.needle = a.needle + (b.needle - a.needle) * f;
+    return out;
+  }
+
+  // 「今」の表示用 mg（補間済み）を返す。貯まっていなければ null
+  function sampleMg(now) {
+    if (!mgSnaps.length) return null;
+    const latest = mgSnaps[mgSnaps.length - 1];
+    if (mgSnaps.length === 1) return latest.mg;
+    const target = now - MG_INTERP_DELAY;
+    if (target <= mgSnaps[0].t) return mgSnaps[0].mg;
+    if (target >= latest.t) {
+      // 外挿：直前2点の速度で、最大80ms先まで進める
+      const prev = mgSnaps[mgSnaps.length - 2];
+      const dt = Math.max(1, latest.t - prev.t);
+      const f = 1 + Math.min(MG_EXTRAP_MAX, target - latest.t) / dt;
+      return interpMg(prev.mg, latest.mg, f, latest.mg);
+    }
+    for (let i = 0; i < mgSnaps.length - 1; i++) {
+      const A = mgSnaps[i], B = mgSnaps[i + 1];
+      if (A.t <= target && target <= B.t) {
+        return interpMg(A.mg, B.mg, (target - A.t) / Math.max(1, B.t - A.t), latest.mg);
+      }
+    }
+    return latest.mg;
+  }
   let active = false;
   let raf = 0;
   let last = performance.now();
@@ -733,7 +821,11 @@ export function createView(canvas, hooks = {}) {
       if (c && c.colorId === p.color && c.hat === p.hat) return;
       if (c) removeChar(p.id);
       const built = buildCharacter(p.color, p.hat);
-      const nc = Object.assign(built, { colorId: p.color, hat: p.hat, move: null, placed: false, phase: i * 1.7 });
+      // 後半の数値はステップ7のアニメーション用（前フレーム位置・速度・つぶれ時刻など）
+      const nc = Object.assign(built, {
+        colorId: p.color, hat: p.hat, move: null, placed: false, phase: i * 1.7,
+        px: null, pz: null, vx: 0, vz: 0, bobPh: 0, squashAt: 0, bounceAt: 0, arrowProg: null,
+      });
       scene.add(nc.root);
       chars.set(p.id, nc);
     });
@@ -882,6 +974,25 @@ export function createView(canvas, hooks = {}) {
     return g;
   }
 
+  // ロケットの簡易モデル（ステップ7）：白い筒＋赤い先端と羽＋炎
+  function buildRocket() {
+    const g = new THREE.Group();
+    g.add(mk(new THREE.CylinderGeometry(0.09, 0.09, 0.34, 10), mat(0xf2f2f2, { roughness: 0.4 }), 0, 0, 0));
+    g.add(mk(new THREE.ConeGeometry(0.09, 0.18, 10), mat(0xe04848), 0, 0.26, 0));
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI * 2;
+      const fin = mk(new THREE.BoxGeometry(0.03, 0.14, 0.12), mat(0xe04848), Math.cos(a) * 0.1, -0.18, Math.sin(a) * 0.1);
+      fin.rotation.y = -a;
+      g.add(fin);
+    }
+    const flame = mk(new THREE.ConeGeometry(0.06, 0.22, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffb02e, emissive: 0xcc7700, flatShading: true }), 0, -0.28, 0);
+    flame.rotation.x = Math.PI;
+    flame.name = 'flame';
+    g.add(flame);
+    return g;
+  }
+
   // 爆発パーティクル（オレンジ系の破片が飛び散る）
   function explosion(pos) {
     const colors = [0xff7b2e, 0xffb02e, 0xff4a3d, 0x555560];
@@ -970,8 +1081,60 @@ export function createView(canvas, hooks = {}) {
     return a + d * f;
   }
 
+  // 喜びモーションの対象（ステップ7）：最終結果なら勝者、ミニゲーム結果表示中ならその勝者
+  function celebrateSet() {
+    if (!st) return null;
+    if (st.phase === 'over' && st.players.length) {
+      let best = null;
+      for (const p of st.players) {
+        const k = [p.trophies || 0, p.coins || 0];
+        if (!best || k[0] > best[0] || (k[0] === best[0] && k[1] > best[1])) best = k;
+      }
+      return new Set(st.players.filter((p) => (p.trophies || 0) === best[0] && (p.coins || 0) === best[1]).map((p) => p.id));
+    }
+    if (st.mg && st.mg.subphase === 'result') {
+      const mg = st.mg, ps = mg.players;
+      let ids = [];
+      if (mg.id === 'dig') {
+        const m = Math.max(...ps.map((x) => x.depth || 0));
+        ids = ps.filter((x) => (x.depth || 0) === m).map((x) => x.id);
+      } else if (mg.id === 'stop') {
+        const fl = ps.filter((x) => x.flag);
+        if (fl.length) {
+          const m = Math.min(...fl.map((x) => Math.abs(x.value || 0)));
+          ids = fl.filter((x) => Math.abs(x.value || 0) === m).map((x) => x.id);
+        }
+      } else if (mg.id === 'arrow') {
+        const m = Math.max(...ps.map((x) => x.done || 0));
+        ids = ps.filter((x) => (x.done || 0) === m).map((x) => x.id);
+      } else {
+        ids = ps.filter((x) => x.alive).map((x) => x.id); // 生存系は生き残った人が勝者
+      }
+      return new Set(ids);
+    }
+    return null;
+  }
+
   function updateChars(now, dt) {
     if (!st) return;
+    // 表示用 mg は補間済みのものを使う（ステップ7）。無ければ最新の state のまま
+    const smg = st.mg ? (sampleMg(now) || st.mg) : null;
+    const celeb = celebrateSet();
+    const moveScene = ['bomb', 'ice', 'color', 'blade'].includes(sceneKind);
+    // ぶつかった瞬間の検出（移動系ミニゲーム共通）：接近した生存キャラ同士に「つぶれ」を付ける
+    if (moveScene && smg && smg.subphase === 'play') {
+      const alivePs = smg.players.filter((x) => x.alive);
+      for (let i = 0; i < alivePs.length; i++) {
+        for (let j = i + 1; j < alivePs.length; j++) {
+          if (Math.hypot(alivePs[i].x - alivePs[j].x, alivePs[i].y - alivePs[j].y) < 0.55) {
+            for (const pp of [alivePs[i], alivePs[j]]) {
+              const cc = chars.get(pp.id);
+              if (cc && now - cc.squashAt > 350) cc.squashAt = now;
+            }
+          }
+        }
+      }
+    }
     for (const [pid, c] of chars) {
       if (!st.players.some((p) => p.id === pid)) continue;
       let moving = false;
@@ -990,6 +1153,7 @@ export function createView(canvas, hooks = {}) {
           const squash = f < 0.15 ? 1 - f / 0.15 : 0;
           const stretch = Math.sin(f * Math.PI) * 0.12;
           c.inner.scale.set(1 + squash * 0.15 - stretch * 0.5, 1 - squash * 0.22 + stretch, 1 + squash * 0.15 - stretch * 0.5);
+          c.inner.rotation.x = Math.sin(f * Math.PI) * 0.3; // ジャンプ中の前傾（ステップ7）
           // 進む方向を向く
           c.root.rotation.y = angleLerp(c.root.rotation.y, Math.atan2(tmpB.x - tmpA.x, tmpB.z - tmpA.z), Math.min(1, dt * 14));
           c.placed = true;
@@ -997,23 +1161,37 @@ export function createView(canvas, hooks = {}) {
           c.move = null;
         }
       }
-      if (moving) continue;
+      if (moving) { c.px = c.root.position.x; c.pz = c.root.position.z; continue; }
 
-      // --- ミニゲーム中（ステップ4）：state の mg から立ち位置を決める ---
-      if (sceneKind === 'bomb' && st.mg) {
-        const mp = st.mg.players.find((x) => x.id === pid);
+      // --- ミニゲーム中：補間済み mg（smg）から立ち位置を決める ---
+      if ((sceneKind === 'bomb' || sceneKind === 'blade') && smg) {
+        const mp = smg.players.find((x) => x.id === pid);
         if (mp) {
-          tmpT.set(mp.x, mp.alive ? 0 : -0.5, mp.y); // 脱落したら少し沈む
+          tmpT.set(mp.x, mp.alive ? 0 : -0.9, mp.y); // 脱落したら沈む（回転は下のアニメーション側）
           if (!c.placed) { c.root.position.copy(tmpT); c.placed = true; }
-          else c.root.position.lerp(tmpT, Math.min(1, dt * 10)); // スナップショット間を補間
+          else c.root.position.lerp(tmpT, Math.min(1, dt * 18)); // 補間済み座標へ素早く追従
         }
-      } else if ((sceneKind === 'ice' || sceneKind === 'color') && st.mg) {
-        const mp = st.mg.players.find((x) => x.id === pid);
+      } else if ((sceneKind === 'ice' || sceneKind === 'color') && smg) {
+        const mp = smg.players.find((x) => x.id === pid);
         if (mp) {
           // 脱落したら下へ沈む
           tmpT.set(mp.x, mp.alive ? 0 : -1.3, mp.y);
           if (!c.placed) { c.root.position.copy(tmpT); c.placed = true; }
-          else c.root.position.lerp(tmpT, Math.min(1, dt * 10));
+          else c.root.position.lerp(tmpT, Math.min(1, dt * 18));
+        }
+      } else if (sceneKind === 'arrow' && st.mg) {
+        // アリーナの円周上に並んで立つ。正解が進んだら小さく跳ねる
+        const idx = st.players.findIndex((x) => x.id === pid);
+        const n = Math.max(1, st.players.length);
+        const a = (idx / n) * Math.PI * 2 + Math.PI / 2;
+        tmpT.set(Math.cos(a) * 1.7, 0, Math.sin(a) * 1.7);
+        c.root.position.copy(tmpT);
+        c.placed = true;
+        const mp = st.mg.players.find((x) => x.id === pid);
+        if (mp) {
+          const prog = (mp.done || 0) * 100 + (mp.seqIdx || 0);
+          if (c.arrowProg != null && prog > c.arrowProg) c.bounceAt = now;
+          c.arrowProg = prog;
         }
       } else if (sceneKind === 'stop') {
         const idx = st.players.findIndex((x) => x.id === pid);
@@ -1047,10 +1225,67 @@ export function createView(canvas, hooks = {}) {
           c.root.position.lerp(tmpT, Math.min(1, dt * 10));
         }
       }
-      // カメラの方を向いて、ゆっくり呼吸
-      c.root.rotation.y = angleLerp(c.root.rotation.y, 0, Math.min(1, dt * 6));
+      /* ===== キャラアニメーション（ステップ7：外部モデルなしの手続きアニメ） =====
+       * ・速度（前フレームとの位置差分）から前傾・上下動を決める
+       * ・待機中は呼吸の揺れ、爆弾持ちはパニック震え、脱落中は回転しながら沈む
+       * ・勝者はジャンプ＋回転の喜びモーション
+       */
+      const dtS = Math.max(dt, 0.001);
+      const ivx = (c.root.position.x - (c.px != null ? c.px : c.root.position.x)) / dtS;
+      const ivz = (c.root.position.z - (c.pz != null ? c.pz : c.root.position.z)) / dtS;
+      c.px = c.root.position.x;
+      c.pz = c.root.position.z;
+      c.vx += (ivx - c.vx) * Math.min(1, dt * 10);
+      c.vz += (ivz - c.vz) * Math.min(1, dt * 10);
+      const speed = Math.hypot(c.vx, c.vz);
+      const mpA = smg ? smg.players.find((x) => x.id === pid) : null;
+      const falling = !!(moveScene && mpA && !mpA.alive);
+      const celebrating = !!(celeb && celeb.has(pid) && !falling);
+
+      // 向き：脱落中と喜び中は回り続け、それ以外はカメラの方へ戻る
+      if (falling) c.root.rotation.y += dt * 7;
+      else if (celebrating) c.root.rotation.y += dt * 5.5;
+      else c.root.rotation.y = angleLerp(c.root.rotation.y, 0, Math.min(1, dt * 6));
+
+      // 前傾・横傾け（移動中のみ。速いほど大きく）
+      let leanX = 0, leanZ = 0;
+      if (moveScene && !falling && !celebrating) {
+        leanX = THREE.MathUtils.clamp(c.vz * 0.09, -0.42, 0.42);
+        leanZ = THREE.MathUtils.clamp(-c.vx * 0.09, -0.42, 0.42);
+      }
+      // 爆弾持ちのパニック震え
+      let panX = 0;
+      if (sceneKind === 'bomb' && st.mg && st.mg.holder === pid && st.mg.subphase === 'play') {
+        panX = Math.sin(now / 26) * 0.022;
+        leanZ += Math.sin(now / 21) * 0.05;
+      }
+      c.inner.rotation.x = leanX;
+      c.inner.rotation.z = leanZ;
+      c.inner.position.x = panX;
+
+      // 上下動：移動中は小走りのバウンド、勝者は大きなジャンプ、正解の跳ねもここで
+      if (sceneKind !== 'dig') { // 発掘は専用の跳ね方（上の分岐で設定済み）
+        let bobY = 0;
+        if (moveScene && speed > 0.4 && !falling && !celebrating) {
+          c.bobPh += dt * (6 + speed * 3.2);
+          bobY = Math.abs(Math.sin(c.bobPh)) * 0.07 * Math.min(1, speed / 2.5);
+        }
+        if (celebrating) bobY = Math.abs(Math.sin(now / 130 + c.phase)) * 0.3;
+        const bAge = now - c.bounceAt;
+        if (bAge >= 0 && bAge < 300) bobY = Math.max(bobY, Math.sin((bAge / 300) * Math.PI) * 0.22);
+        c.inner.position.y = bobY;
+      }
+
+      // スケール：呼吸の揺れ＋ぶつかった瞬間のつぶれ→戻る
       const b = Math.sin(now / 320 + c.phase) * 0.03;
-      c.inner.scale.set(1 - b * 0.5, 1 + b, 1 - b * 0.5);
+      let sy = 1 + b, sxz = 1 - b * 0.5;
+      const sqAge = now - c.squashAt;
+      if (sqAge >= 0 && sqAge < 260) {
+        const s = Math.sin((sqAge / 260) * Math.PI);
+        sy *= 1 - 0.3 * s;
+        sxz *= 1 + 0.16 * s;
+      }
+      c.inner.scale.set(sxz, sy, sxz);
     }
   }
 
@@ -1144,6 +1379,18 @@ export function createView(canvas, hooks = {}) {
       bombProp.visible = false;
     }
     if (sceneKind === 'dig') syncDigVisuals();
+    // かいてんブレード：刃の位置を補間済み mg から反映し、高速回転させる（ステップ7）
+    if (sceneKind === 'blade' && st && st.mg) {
+      const smg2 = sampleMg(now) || st.mg;
+      bladeMeshes.forEach((bm, i) => {
+        const bl = smg2.blades ? smg2.blades[i] : null;
+        bm.visible = !!bl;
+        if (bl) {
+          bm.position.set(bl.x, 0.3, bl.y);
+          bm.rotation.y = now / 35 + i * 2.1;
+        }
+      });
+    }
     updateChars(now, dt);
     updateArrow(now);
     updateDice(now);
@@ -1155,7 +1402,7 @@ export function createView(canvas, hooks = {}) {
   canvas.addEventListener('wheel', (e) => {
     if (!active) return;
     e.preventDefault();
-    zoom = THREE.MathUtils.clamp(zoom * (e.deltaY > 0 ? 1.07 : 0.93), 0.72, 1.3);
+    zoom = THREE.MathUtils.clamp(zoom * (e.deltaY > 0 ? 1.07 : 0.93), 0.55, 1.35); // ステップ7：ズーム範囲を拡大
     applyCamera();
   }, { passive: false });
 
@@ -1166,7 +1413,8 @@ export function createView(canvas, hooks = {}) {
     sceneKind = kind;
     boardGroup.visible = kind === 'board';
     miniGroup.visible = kind === 'mini' || kind === 'ice'; // 氷盤は仮ステージの円盤をそのまま使う
-    bombGroup.visible = kind === 'bomb';
+    bombGroup.visible = kind === 'bomb' || kind === 'blade' || kind === 'arrow'; // 新ゲーム2種はボムパスのアリーナを流用
+    bladeGroup.visible = kind === 'blade';
     digGroup.visible = kind === 'dig';
     colorGroup.visible = kind === 'color';
     stopGroup.visible = kind === 'stop';
@@ -1198,8 +1446,10 @@ export function createView(canvas, hooks = {}) {
       miniDisc.scale.set(1, 1, 1);
       syncStopVisuals.key = null;
       bombProp.visible = false;
+      bladeGroup.visible = false;
+      mgSnaps = [];
       syncDigVisuals.key = null;
-      zoom = 1;
+      zoom = 0.82; // ステップ7：デフォルトで盤に寄せる
       applyCamera();
     },
 
@@ -1209,8 +1459,9 @@ export function createView(canvas, hooks = {}) {
       if ((s.mode === 'mini' ? 'mini' : 'board') !== mode) setMode(s.mode);
       // ミニゲーム中はゲームごとのシーンへ（未実装ゲームは従来の表示のまま）
       let kind = mode;
-      if (s.phase === 'minigame' && s.mg && ['bomb', 'dig', 'ice', 'color', 'stop'].includes(s.mg.id)) kind = s.mg.id;
+      if (s.phase === 'minigame' && s.mg && ['bomb', 'dig', 'ice', 'color', 'stop', 'arrow', 'blade'].includes(s.mg.id)) kind = s.mg.id;
       applyScene(kind);
+      if (s.mg) pushMgSnap(s.mg); else mgSnaps = []; // 補間用にスナップショットを貯める（ステップ7）
       if (kind === 'dig') syncDigVisuals();
       if (kind === 'stop') syncStopVisuals();
     },
@@ -1250,6 +1501,38 @@ export function createView(canvas, hooks = {}) {
         const to = charPos(ev.target).add(new THREE.Vector3(0, 0.55, 0));
         projectile(ev.item === 'bomb' ? buildBomb() : buildGlove(), from, to, 550, null);
         shieldRing(charPos(ev.target));
+      }
+      if (ev.type === 'item_rocket') {
+        // ロケット：キャラの位置から真上に打ち上がり、煙を残す（ステップ7）
+        const start = charPos(ev.pid).clone();
+        const rocket = buildRocket();
+        const flame = rocket.getObjectByName('flame');
+        rocket.position.copy(start).add(new THREE.Vector3(0, 0.5, 0));
+        let smokeAt = 0;
+        addEffect(rocket, 950, (t) => {
+          const e2 = 1 - Math.pow(1 - t, 2);
+          rocket.position.y = start.y + 0.5 + e2 * 3.6;
+          rocket.rotation.y = t * 2.5;
+          if (flame) flame.scale.set(1, 0.8 + Math.random() * 0.7, 1);
+          const nowE = performance.now();
+          if (nowE - smokeAt > 85 && t < 0.8) {
+            smokeAt = nowE;
+            poof(new THREE.Vector3(start.x, start.y + 0.25 + e2 * 2.6, start.z));
+          }
+        }, () => {});
+      }
+      if (ev.type === 'item_swap') {
+        // いれかえ：両者の周りに渦巻きの輪＋アイコン（ステップ7）
+        shieldRing(charPos(ev.pid));
+        shieldRing(charPos(ev.target));
+        textPop(headPos(ev.pid), '🔄', '#ffffff');
+        textPop(headPos(ev.target), '🔄', '#ffffff');
+      }
+      if (ev.type === 'mg_seq_done') {
+        textPop(headPos(ev.pid), '✓', '#7be382');
+      }
+      if (ev.type === 'mg_seq_miss') {
+        textPop(headPos(ev.pid), '✗', '#ff6b6b');
       }
       if (ev.type === 'item_get' || ev.type === 'shop_buy') {
         // 入手したアイテムのアイコンを頭上にポップ

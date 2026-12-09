@@ -120,7 +120,7 @@
             <b>🎲 ボードモード</b><small>サイコロとボードで勝負</small>
           </button>
           <button class="mode-btn" data-mode="mini">
-            <b>🎮 ミニゲームモード</b><small>ミニゲーム5種を連続で</small>
+            <b>🎮 ミニゲームモード</b><small>ミニゲームを連続で対決</small>
           </button>
         </div>
         <label class="bot-toggle">
@@ -131,6 +131,62 @@
           <button id="btn-start" class="btn-start" disabled>▶ ゲームスタート</button>
           <small id="start-hint"></small>
         </div>
+      </div>
+
+      <!-- ホスト（ゲームマスター）設定：ホストだけ変更でき、内容は参加者にも見える -->
+      <div class="panel settings-panel" id="host-settings">
+        <div class="panel-head">⚙️ ホスト設定 <span id="settings-note" class="ready-count"></span></div>
+        <div class="settings-grid">
+          <div>
+            <div class="label">ラウンド数（ボード）</div>
+            <div class="chip-row" data-set="rounds">
+              <button class="hat-chip" data-val="10">10</button>
+              <button class="hat-chip" data-val="15">15</button>
+              <button class="hat-chip" data-val="20">20</button>
+            </div>
+          </div>
+          <div>
+            <div class="label">勝利トロフィー数</div>
+            <div class="chip-row" data-set="trophies">
+              <button class="hat-chip" data-val="2">2個</button>
+              <button class="hat-chip" data-val="3">3個</button>
+              <button class="hat-chip" data-val="4">4個</button>
+            </div>
+          </div>
+          <div>
+            <div class="label">開始コイン</div>
+            <div class="chip-row" data-set="startCoins">
+              <button class="hat-chip" data-val="5">5枚</button>
+              <button class="hat-chip" data-val="10">10枚</button>
+              <button class="hat-chip" data-val="20">20枚</button>
+            </div>
+          </div>
+          <div>
+            <div class="label">Botの強さ</div>
+            <div class="chip-row" data-set="botLevel">
+              <button class="hat-chip" data-val="easy">よわい</button>
+              <button class="hat-chip" data-val="normal">ふつう</button>
+              <button class="hat-chip" data-val="hard">つよい</button>
+            </div>
+          </div>
+          <div>
+            <div class="label">ミニモードの試合数</div>
+            <div class="chip-row" data-set="miniGames">
+              <button class="hat-chip" data-val="3">3試合</button>
+              <button class="hat-chip" data-val="5">5試合</button>
+              <button class="hat-chip" data-val="10">10試合</button>
+            </div>
+          </div>
+          <div>
+            <div class="label">ボーナス表彰（終了時に3部門を表彰）</div>
+            <label class="bot-toggle">
+              <input type="checkbox" id="set-bonus">
+              <span>表彰する（受賞者はトロフィー+1）</span>
+            </label>
+          </div>
+        </div>
+        <div class="label">使うミニゲーム（最低1つ）</div>
+        <div id="mg-set-list" class="mg-set-list"></div>
       </div>
       <p class="tip">ヒント：ルームコードを友達に伝えて参加してもらおう。チャットはありません。</p>
     </section>
@@ -200,6 +256,7 @@
         <div id="mg-hud" class="mg-hud hidden">
           <div id="mg-hud-title" class="mg-hud-title"></div>
           <div id="mg-hud-time" class="mg-hud-time"></div>
+          <div id="mg-hud-extra"></div>
           <div id="mg-hud-list"></div>
         </div>
 

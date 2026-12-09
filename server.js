@@ -79,7 +79,7 @@ const server = http.createServer((req, res) => {
 /*
  * room = {
  *   code, hostId, state: 'lobby' | 'game',
- *   settings: { mode: 'board' | 'mini', fillBots: bool },
+ *   settings: { mode, fillBots, rounds, trophies, startCoins, botLevel, bonus, mgEnabled, miniGames },
  *   players: [{ id, name, color, hat, ready, bot, online, ws }],
  *   game: GameEngine | null,
  *   lastActive
@@ -194,6 +194,18 @@ function removeFromRoom(ws) {
   broadcastRoom(room);
 }
 
+// ホスト設定の初期値（ステップ7：ゲームマスター設定）
+// mgEnabled は有効なミニゲームのID配列（最低1つ）。再戦でもこの設定を引き継ぐ
+function defaultSettings() {
+  return {
+    mode: 'board', fillBots: true,
+    rounds: 15, trophies: 3, startCoins: 10,
+    botLevel: 'normal', bonus: true,
+    mgEnabled: PQ.MINIGAMES.map((m) => m.id),
+    miniGames: 5,
+  };
+}
+
 // ゲーム開始の共通処理（初回の start と、ステップ6で追加した再戦 rematch の両方から使う）
 // 前提：room.players は確定済み（Bot 補充も済んでいること）
 function startGame(room) {
@@ -206,8 +218,10 @@ function startGame(room) {
     players: room.players.map(publicPlayer),
   });
   // ゲームエンジン（core.js と共通）を作って開始。出てきたメッセージは全員に配信
+  // ホスト設定は settings としてそのまま渡す（エンジン側で検証・適用される）
   room.game = new PQ.GameEngine(room.players.map(publicPlayer), {
     mode: room.settings.mode,
+    settings: room.settings,
     emit: (msg) => broadcast(room, msg),
   });
   room.game.start(Date.now());
@@ -225,7 +239,7 @@ const handlers = {
       code,
       hostId: ws.pq.id,
       state: 'lobby',
-      settings: { mode: 'board', fillBots: true },
+      settings: defaultSettings(),
       players: [],
       game: null,
       lastActive: Date.now(),
@@ -274,12 +288,24 @@ const handlers = {
     broadcastRoom(room);
   },
 
-  // モード・Bot設定（ホストのみ）
+  // モード・Bot設定＋ホスト（ゲームマスター）設定（ホストのみ。ステップ7で拡張）
+  // 値は候補の中からのみ採用し、それ以外は無視する。mgEnabled は最低1つ残す（全部OFFは弾く）
   settings(ws, msg) {
     const room = ws.pq.room;
     if (!room || room.state !== 'lobby' || room.hostId !== ws.pq.id) return;
-    if (PQ.isMode(msg.mode)) room.settings.mode = msg.mode;
-    if (typeof msg.fillBots === 'boolean') room.settings.fillBots = msg.fillBots;
+    const s = room.settings;
+    if (PQ.isMode(msg.mode)) s.mode = msg.mode;
+    if (typeof msg.fillBots === 'boolean') s.fillBots = msg.fillBots;
+    if ([10, 15, 20].includes(msg.rounds)) s.rounds = msg.rounds;
+    if ([2, 3, 4].includes(msg.trophies)) s.trophies = msg.trophies;
+    if ([5, 10, 20].includes(msg.startCoins)) s.startCoins = msg.startCoins;
+    if (PQ.BOT_LEVELS && PQ.BOT_LEVELS[msg.botLevel]) s.botLevel = msg.botLevel;
+    if (typeof msg.bonus === 'boolean') s.bonus = msg.bonus;
+    if ([3, 5, 10].includes(msg.miniGames)) s.miniGames = msg.miniGames;
+    if (Array.isArray(msg.mgEnabled)) {
+      const valid = PQ.MINIGAMES.map((m) => m.id).filter((id) => msg.mgEnabled.includes(id));
+      if (valid.length >= 1) s.mgEnabled = valid;
+    }
     broadcastRoom(room);
   },
 
@@ -396,7 +422,7 @@ wss.on('connection', (ws) => {
   ws.on('error', () => {});
 });
 
-// 100msごとに全ルームのゲームを進める（タイマー・Botの行動・時間切れ処理）
+// 50msごとに全ルームのゲームを進める（ステップ7で100ms→50msに短縮。ミニゲームの動きを滑らかにするため）
 setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
@@ -407,7 +433,7 @@ setInterval(() => {
       console.error('game update error', room.code, e);
     }
   }
-}, 100);
+}, 50);
 
 // 30秒ごとに死んだ接続を切る
 setInterval(() => {

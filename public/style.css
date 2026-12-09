@@ -46,7 +46,7 @@ button:disabled { cursor: not-allowed; }
   background-size: 22px 22px;
 }
 
-main { width: 100%; max-width: 1120px; margin: 0 auto; padding: 16px; }
+main { width: 100%; max-width: 1240px; margin: 0 auto; padding: 12px; }
 
 .screen { display: none; }
 .screen.active { display: block; animation: fadein 0.25s ease; }
@@ -210,6 +210,26 @@ main { width: 100%; max-width: 1120px; margin: 0 auto; padding: 16px; }
 .btn-start:disabled { background: #3a405e; color: #8088aa; box-shadow: none; }
 #start-hint { color: var(--sub); text-align: center; }
 .tip { color: var(--sub); font-size: 13px; margin: 0; text-align: center; }
+
+/* ===== ホスト設定（ステップ7） ===== */
+.settings-panel { padding: 16px; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 6px 18px; }
+.settings-panel .chip-row .hat-chip { flex: none; }
+.hat-chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.mg-set-list { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 4px; }
+.mg-set-item { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 14px; }
+.mg-set-item input { width: 18px; height: 18px; accent-color: var(--cyan); }
+.mg-set-item input:disabled + * { opacity: 0.6; }
+
+/* やじるしラッシュのシーケンス表示（ステップ7） */
+.mg-seq-line { display: flex; align-items: center; gap: 3px; font-weight: 900; font-size: 19px; margin: 2px 0 6px; flex-wrap: wrap; }
+.mg-seq-name { font-size: 13px; color: var(--sub); }
+.mg-seq-arrow { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: rgba(255, 255, 255, 0.12); color: #fff; }
+.mg-seq-arrow.done { background: var(--green); color: #07361d; }
+.mg-seq-arrow.now { outline: 2px solid var(--yellow); }
+
+/* ボーナス表彰の行（ステップ7） */
+.award-row { background: rgba(139, 108, 246, 0.16); border: 1px solid rgba(139, 108, 246, 0.45); }
 
 /* ===== ローカル対戦設定 ===== */
 #screen-local.active { display: flex; align-items: center; justify-content: center; min-height: calc(100vh - 32px); }
